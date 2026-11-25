@@ -9,6 +9,7 @@ import { Button, IconButton } from '../ui';
 import { ChevronLeft, ChevronRight, CodeXml, Loader2, Lock, Play, RefreshCw, X } from '../ui/icons';
 import { buildPreviewDocument, formatMiB, PreviewTimedOut, PreviewTooLarge, type PreviewDocument } from './document';
 import { PreviewHost } from './host';
+import { PublishButton } from './PublishButton';
 import { agoText, fileEventNamesBundle, POLL_MS } from './live';
 import { downloadBlob } from '../Chat/rich/export';
 import { DOWNLOAD_FILES, type ContentKind, type ContentMessage, type HostMessage } from './messages';
@@ -398,6 +399,7 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
             <Play size={12} aria-hidden="true" />
             Present
           </Button>
+          <PublishButton path={path} disabled={!bundle || !!problem} />
           <IconButton label="Close the panel" size="xs" onClick={togglePanel}>
             <X size={14} />
           </IconButton>
