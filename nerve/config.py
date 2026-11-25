@@ -3719,6 +3719,38 @@ class McpAppsConfig:
         return cls(enabled=d.get("enabled", False))
 
 
+#: The refused viewer origins that this process logged already: a config is
+#: built again at every reload.
+_refused_viewer_origins: set[str] = set()
+
+
+def _viewer_origin(value: Any) -> str:
+    """``value`` as the origin of the artifact viewer, in lower case, or
+    ``""`` when it is not one.
+
+    An origin is ``http://`` or ``https://``, a host and an optional port,
+    with the rules of ``gateway.public_url`` (a ``/`` at the end is
+    dropped). A refused value gives ``""`` and one warning: then the web chat
+    shows each published artifact as a link, and nothing stops. A value that
+    still holds a ``${VAR}`` reference gives ``""`` without a warning.
+    """
+    origin = "" if value is None else str(value).strip()
+    if not origin or "${" in origin:
+        return ""
+    address = origin.rstrip("/")
+    match = _PUBLIC_URL_RE.fullmatch(address)
+    if match and (match["port"] is None or 0 < int(match["port"]) <= 65535):
+        return address.lower()
+    if origin not in _refused_viewer_origins:
+        _refused_viewer_origins.add(origin)
+        logger.warning(
+            "artifacts.viewer_origin must be an origin: http:// or https://, a "
+            "host name or an IP address, an optional port, and nothing after "
+            "it; the web chat shows published artifacts as links",
+        )
+    return ""
+
+
 @dataclass
 class ArtifactsConfig:
     """Artifacts: static bundles of workspace files that a person sees.
@@ -3729,14 +3761,27 @@ class ArtifactsConfig:
     gateway serves the sandbox document for it, in local mode and in external
     mode. MCP App views and widgets keep their own switch (``mcp_apps``).
     Off by default; see docs/web-ui.md.
+
+    With ``publish`` on, in external mode only, the agent has the tool
+    ``publish_artifact`` and the Preview tab has a Publish button: both send
+    a bundle to the platform through the Nerve Cloud MCP server
+    (``nerve/artifacts/publish.py``). ``viewer_origin`` is the scheme and
+    host of the viewer of the platform: the web chat shows a published
+    artifact in a frame only when its address has exactly this origin.
     """
 
     preview: bool = False
+    publish: bool = False
+    viewer_origin: str = ""
 
     @classmethod
     @_coerced
     def from_dict(cls, d: dict) -> ArtifactsConfig:
-        return cls(preview=d.get("preview", False))
+        return cls(
+            preview=d.get("preview", False),
+            publish=d.get("publish", False),
+            viewer_origin=_viewer_origin(d.get("viewer_origin")),
+        )
 
 
 @dataclass

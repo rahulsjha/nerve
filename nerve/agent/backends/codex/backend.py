@@ -45,6 +45,7 @@ from nerve.agent.backends.base import (
     TurnInput,
     TurnRefusedError,
     config_excluded_tools,
+    runtime_only_catalog_tools,
 )
 from nerve.agent.backends.codex import daybreak
 from nerve.agent.backends.codex.appserver import (
@@ -688,6 +689,14 @@ class CodexBackend:
                     overrides.append(
                         f'mcp_servers.{srv.name}.default_tools_approval_mode="approve"'
                     )
+                    # The tools that only the runtime calls (the upload tools
+                    # of the Nerve Cloud server) are not offered to the model.
+                    hidden = runtime_only_catalog_tools([srv]).get(srv.name)
+                    if hidden:
+                        overrides.append(
+                            f"mcp_servers.{srv.name}.disabled_tools="
+                            + json.dumps(hidden)
+                        )
             except Exception as e:
                 logger.warning(
                     "Skipping MCP server %r for codex: %s", srv.name, e,

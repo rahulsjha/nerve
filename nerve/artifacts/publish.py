@@ -1,0 +1,634 @@
+"""Publish the bundle of a workspace path to the platform as an artifact.
+
+In external mode the platform serves artifacts: static bundles of files
+that the members of the agent see in a viewer, and that a person can share
+with everyone in the tenant there. The runtime sends a bundle through the
+Nerve Cloud MCP server of the MCP gateway (catalog server ``nerve-cloud``)
+in three calls that only the runtime makes:
+
+1. ``begin_artifact_version`` with the title, the entry and each file with
+   its size and SHA-256. The platform checks its limits and keeps a pending
+   version.
+2. ``get_artifact_upload_links`` for at most ``link_batch_size`` paths at a
+   time. An upload link is a short-lived right to write one object: a
+   ``PUT`` with exactly the headers of the answer (the size, the checksum
+   and "no second write" are signed) and the bytes of the file.
+3. ``complete_artifact_version``: the platform checks the objects and gives
+   the viewer address.
+
+The model never sees these three tools (``RUNTIME_ONLY_TOOLS``; the
+backends keep them out of its tool list). It calls ``publish_artifact``,
+and the Publish button of the Preview tab calls the same function
+(:func:`publish_artifact`).
+
+An upload link goes to the ``PUT`` and nowhere else: not into a result, an
+error text, a log line or an exception that leaves this module. An error of
+an upload names the file and the HTTP status. The ``httpx`` logger names
+the address of each request it sends; :class:`_HideUploadRequests` drops
+those lines for the requests of an upload.
+
+Every file is read through :func:`~nerve.artifacts.bundle.open_bundle_file`:
+for the hash and again for the upload. A file that changed after the
+description fails the publish (the link also refuses another size or
+checksum).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextvars
+import hashlib
+import json
+import logging
+import time
+import uuid
+from collections import deque
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, BinaryIO, Protocol
+
+import httpx
+
+from nerve.artifacts.bundle import (
+    MAX_FILE_BYTES,
+    MAX_FILES,
+    MIB,
+    Bundle,
+    BundleError,
+    BundleFile,
+    BundleRefusal,
+    describe_bundle,
+    open_bundle_file,
+)
+
+logger = logging.getLogger(__name__)
+
+# --- The Nerve Cloud MCP server --------------------------------------------
+
+#: The catalog server of the MCP gateway that has the artifact tools.
+CLOUD_SERVER_ID = "nerve-cloud"
+TOOL_BEGIN = "begin_artifact_version"
+TOOL_UPLOAD_LINKS = "get_artifact_upload_links"
+TOOL_COMPLETE = "complete_artifact_version"
+#: The tools of catalog servers that only the runtime calls. The backends
+#: keep them out of the tool list of the model, by server and tool name.
+RUNTIME_ONLY_TOOLS: dict[str, frozenset[str]] = {
+    CLOUD_SERVER_ID: frozenset({TOOL_BEGIN, TOOL_UPLOAD_LINKS, TOOL_COMPLETE}),
+}
+
+#: The runtime tool of the model.
+PUBLISH_TOOL = "publish_artifact"
+
+#: The most paths of one ``get_artifact_upload_links`` call. The platform
+#: says its own value (``link_batch_size``); the runtime takes the smaller.
+MAX_LINK_BATCH = 100
+#: How long an upload link lives, when the answer has no valid ``expires_at``.
+LINK_LIFETIME_SECONDS = 15 * 60
+#: A link that has less than this left is not used: new links are asked
+#: for the files that are left.
+LINK_RENEW_MARGIN_SECONDS = 60.0
+#: Uploads at the same time.
+UPLOAD_CONCURRENCY = 4
+#: The time to open a connection for an upload, and for the whole upload of
+#: one file (a file has at most 50 MiB).
+UPLOAD_CONNECT_TIMEOUT_SECONDS = 10.0
+UPLOAD_TIMEOUT_SECONDS = 600.0
+#: The bytes of one read of a file, for the hash and for the upload.
+CHUNK_BYTES = 1 * MIB
+#: The time of one call to the MCP gateway. Completion checks every object
+#: of the version, so it gets the call limit of the gateway (two minutes)
+#: and some more.
+CALL_TIMEOUT_SECONDS = 60.0
+COMPLETE_TIMEOUT_SECONDS = 150.0
+
+#: The refusal reasons of the Nerve Cloud MCP server, each as a sentence for
+#: the model and for a person.
+REFUSAL_SENTENCES: dict[str, str] = {
+    "artifacts_disabled": "Publishing artifacts is turned off on the platform.",
+    "restricted_egress": "Agents with restricted internet access cannot publish artifacts.",
+    "agent_not_active": "This agent is not active on the platform, so it cannot publish.",
+    "invalid_path": "A file path of the bundle is not valid for an artifact.",
+    "invalid_entry": "The entry file of the bundle is not valid for an artifact.",
+    "invalid_title": "The title is not valid: it must have 1 to 200 characters and no control characters.",
+    "invalid_file": "The size or the checksum of a file of the bundle is not valid.",
+    "limit_upload_paths": "The runtime asked for too many upload links at a time.",
+    "limit_file_size": f"A file of the bundle is larger than an artifact can have ({MAX_FILE_BYTES // MIB} MiB).",
+    "limit_file_count": f"The bundle has more files than an artifact can have ({MAX_FILES}).",
+    "limit_version_size": "The bundle is larger than one version of an artifact can be in this tenant.",
+    "limit_tenant_storage": "The tenant has no storage left for artifacts. Unpublish old artifacts or ask an admin.",
+    "limit_artifact_count": "This agent has as many artifacts as it can have. Unpublish one first.",
+    "limit_version_count": "This artifact has as many versions as it can have. Publish a new artifact.",
+    "limit_pending_versions": "This agent has too many publishes in progress. Try again later.",
+    "not_found": "The artifact does not exist, or it is not an artifact of this agent.",
+    "version_not_pending": "This version is complete or was removed already.",
+    "upload_incomplete": "Some files did not arrive on the platform.",
+}
+
+#: Why a publish cannot start or did not end, as codes for the API of the
+#: Publish button. The refusal reasons of the platform are codes too.
+SERVER_MISSING = "server_missing"
+PLATFORM_UNAVAILABLE = "platform_unavailable"
+PLATFORM_ERROR = "platform_error"
+UPLOAD_FAILED = "upload_failed"
+INVALID_ARGUMENTS = "invalid_arguments"
+
+SERVER_MISSING_SENTENCE = (
+    "Nerve Cloud tools are turned off for this agent, so it cannot publish artifacts. "
+    "An admin can turn them on for the agent."
+)
+
+
+class PublishError(Exception):
+    """A publish that did not end. ``message`` is a sentence for the model and
+    for a person; it never holds an upload link."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass(frozen=True)
+class Published:
+    """A complete version of an artifact."""
+
+    artifact_id: str
+    version: int
+    viewer_url: str
+    expires_at: str
+    title: str
+
+
+class ToolCaller(Protocol):
+    """What the publish needs of a server of the MCP gateway
+    (:class:`nerve.mcp_gateway.McpGatewayServer`)."""
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], *, timeout: float | None = None) -> Any: ...
+
+
+# --- Logs ------------------------------------------------------------------
+
+# True while this task sends an upload.
+_UPLOADING: contextvars.ContextVar[bool] = contextvars.ContextVar("nerve_artifact_uploading", default=False)
+
+
+class _HideUploadRequests(logging.Filter):
+    """Drop the line of the ``httpx`` logger for a request of an upload: it
+    names the address, and the address of an upload is its link. A filter
+    runs in the task that logs, so it sees ``_UPLOADING`` of that task."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not _UPLOADING.get()
+
+
+_HTTPX_LOGGER = logging.getLogger("httpx")
+if not any(isinstance(f, _HideUploadRequests) for f in _HTTPX_LOGGER.filters):
+    _HTTPX_LOGGER.addFilter(_HideUploadRequests())
+
+
+# --- When and where it exists ----------------------------------------------
+
+
+def publish_active(config: Any) -> bool:
+    """Whether the tool and the Publish button exist: external mode, with
+    ``artifacts.publish`` on."""
+    from nerve.gateway.auth import is_external_mode
+
+    return bool(config.artifacts.publish) and is_external_mode()
+
+
+def cloud_server_url(servers: list[Any]) -> str | None:
+    """The address of the ``nerve-cloud`` server among the MCP servers of the
+    catalog, or None."""
+    for server in servers:
+        if getattr(server, "name", "") == CLOUD_SERVER_ID and getattr(server, "url", None):
+            return str(server.url)
+    return None
+
+
+def on_behalf_of(cause_id: str | None) -> str | None:
+    """The person to state as the publisher: the cause of the work when it is
+    a person (a canonical UUID that is not the system principal), else None."""
+    from nerve.identity import system_principal_id_from_env
+    from nerve.inference_principal import inference_principal
+
+    principal = inference_principal(cause_id)
+    if principal is None:
+        return None
+    try:
+        system = system_principal_id_from_env()
+    except ValueError:
+        system = None
+    return None if principal == system else principal
+
+
+# --- Answers of the server -------------------------------------------------
+
+
+def _refusal(text: str) -> PublishError:
+    """The error of a tool result with ``isError``: a refusal with a reason
+    of the platform, or one of its fixed texts."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if isinstance(data, dict) and isinstance(data.get("reason"), str):
+        reason = data["reason"]
+        sentence = REFUSAL_SENTENCES.get(reason)
+        if sentence is None:
+            sentence = f"The platform refused the publish ({reason[:64]})."
+        paths = data.get("paths")
+        if reason == "upload_incomplete" and isinstance(paths, list):
+            names = ", ".join(repr(p) for p in paths[:20] if isinstance(p, str))
+            if names:
+                sentence = f"{sentence} Files: {names}."
+        return PublishError(reason, sentence)
+    # A fixed text of the server: arguments that it does not take, a failure
+    # of the platform, or a busy agent.
+    shown = " ".join(text.split())[:300] or "no reason given"
+    return PublishError(PLATFORM_ERROR, f"The platform refused the publish: {shown}")
+
+
+async def _call(server: ToolCaller, name: str, arguments: dict[str, Any], timeout: float) -> dict[str, Any]:
+    """Call ``name`` and return its result object, from the JSON of its text."""
+    from nerve.mcp_gateway import POLICY_REFUSED, GatewayCallError
+
+    try:
+        result = await server.call_tool(name, arguments, timeout=timeout)
+    except GatewayCallError as e:
+        if e.code == POLICY_REFUSED:
+            raise PublishError(SERVER_MISSING, SERVER_MISSING_SENTENCE) from None
+        logger.warning("Artifact publish: %s did not answer (%s)", name, type(e).__name__)
+        raise PublishError(
+            PLATFORM_UNAVAILABLE,
+            "The platform did not answer the publish. Try again in a minute.",
+        ) from None
+    if result.is_error:
+        raise _refusal(result.text)
+    try:
+        data = json.loads(result.text)
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        raise _invalid_answer(name)
+    return data
+
+
+def _invalid_answer(name: str) -> PublishError:
+    logger.warning("Artifact publish: the answer of %s is not valid", name)
+    return PublishError(PLATFORM_ERROR, "The platform gave an answer that the runtime cannot read. Try again later.")
+
+
+def _string(data: dict[str, Any], key: str, name: str) -> str:
+    value = data.get(key)
+    if not isinstance(value, str) or not value:
+        raise _invalid_answer(name)
+    return value
+
+
+def _number(data: dict[str, Any], key: str, name: str) -> int:
+    value = data.get(key)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise _invalid_answer(name)
+    return value
+
+
+def _http_url(value: str, name: str) -> str:
+    if not (value.startswith("https://") or value.startswith("http://")) or any(c.isspace() for c in value):
+        raise _invalid_answer(name)
+    return value
+
+
+def _deadline(expires_at: Any, asked_at: float) -> float:
+    """The monotonic time from which a link is not used any more."""
+    lifetime = float(LINK_LIFETIME_SECONDS)
+    if isinstance(expires_at, str):
+        try:
+            when = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+            if when.tzinfo is not None:
+                lifetime = min(lifetime, (when - datetime.now(timezone.utc)).total_seconds())
+        except ValueError:
+            pass
+    return asked_at + lifetime - LINK_RENEW_MARGIN_SECONDS
+
+
+@dataclass(frozen=True)
+class _Link:
+    url: str
+    headers: dict[str, str]
+    deadline: float
+
+
+def _links(data: dict[str, Any], asked: list[str], asked_at: float) -> dict[str, _Link]:
+    """The links of an answer of ``get_artifact_upload_links``, by path. Only
+    paths that were asked for."""
+    items = data.get("links")
+    if not isinstance(items, list):
+        raise _invalid_answer(TOOL_UPLOAD_LINKS)
+    deadline = _deadline(data.get("expires_at"), asked_at)
+    wanted = set(asked)
+    links: dict[str, _Link] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            raise _invalid_answer(TOOL_UPLOAD_LINKS)
+        path, url, headers = item.get("path"), item.get("url"), item.get("headers")
+        if not isinstance(path, str) or path not in wanted or not isinstance(url, str):
+            raise _invalid_answer(TOOL_UPLOAD_LINKS)
+        if not isinstance(headers, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in headers.items()
+        ):
+            raise _invalid_answer(TOOL_UPLOAD_LINKS)
+        links[path] = _Link(url=_http_url(url, TOOL_UPLOAD_LINKS), headers=dict(headers), deadline=deadline)
+    return links
+
+
+# --- Files -----------------------------------------------------------------
+
+
+def _changed(path: str) -> PublishError:
+    return PublishError(
+        BundleRefusal.CHANGED.value,
+        f"The file {path!r} changed while it was published. Publish again when the files do not change.",
+    )
+
+
+def _hash_files(bundle: Bundle) -> list[tuple[BundleFile, str]]:
+    """The SHA-256 (lowercase hexadecimal) of each file of ``bundle``, read
+    through :func:`open_bundle_file`."""
+    hashed: list[tuple[BundleFile, str]] = []
+    for f in bundle.files:
+        digest = hashlib.sha256()
+        count = 0
+        try:
+            with open_bundle_file(bundle, f.path) as handle:
+                while count <= f.size:
+                    chunk = handle.read(CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+                    count += len(chunk)
+        except BundleError as e:
+            if e.code is BundleRefusal.CHANGED:
+                raise _changed(f.path) from None
+            raise PublishError(e.code.value, e.message) from None
+        if count != f.size:
+            raise _changed(f.path)
+        hashed.append((f, digest.hexdigest()))
+    return hashed
+
+
+def checksum_header(sha256_hex: str) -> str:
+    """The value of ``x-amz-checksum-sha256`` for a SHA-256 in hexadecimal:
+    base64 of the 32 bytes."""
+    return base64.b64encode(bytes.fromhex(sha256_hex)).decode("ascii")
+
+
+async def _chunks(handle: BinaryIO, size: int, path: str) -> AsyncIterator[bytes]:
+    """The first ``size`` bytes of ``handle``, in chunks. Fewer bytes on disk
+    end the upload with an error."""
+    left = size
+    while left > 0:
+        chunk = await asyncio.to_thread(handle.read, min(CHUNK_BYTES, left))
+        if not chunk:
+            raise _changed(path)
+        left -= len(chunk)
+        yield chunk
+
+
+def _header(headers: dict[str, str], name: str) -> str | None:
+    return next((v for k, v in headers.items() if k.lower() == name.lower()), None)
+
+
+async def _put(http: httpx.AsyncClient, link: _Link, bundle: Bundle, f: BundleFile) -> None:
+    """Send the file ``f`` to its link: a ``PUT`` with the headers of the
+    link and the bytes of the file, with a fixed ``Content-Length``."""
+    headers = dict(link.headers)
+    length = _header(headers, "Content-Length")
+    if length is None:
+        headers["Content-Length"] = str(f.size)
+    elif length.strip() != str(f.size):
+        raise _invalid_answer(TOOL_UPLOAD_LINKS)
+    try:
+        handle = await asyncio.to_thread(open_bundle_file, bundle, f.path)
+    except BundleError as e:
+        if e.code is BundleRefusal.CHANGED:
+            raise _changed(f.path) from None
+        raise PublishError(e.code.value, e.message) from None
+    token = _UPLOADING.set(True)
+    try:
+        content: bytes | AsyncIterator[bytes] = b"" if f.size == 0 else _chunks(handle, f.size, f.path)
+        async with asyncio.timeout(UPLOAD_TIMEOUT_SECONDS):
+            response = await http.put(link.url, headers=headers, content=content)
+    except PublishError:
+        raise
+    except TimeoutError:
+        raise PublishError(
+            UPLOAD_FAILED, f"The upload of {f.path!r} took longer than {int(UPLOAD_TIMEOUT_SECONDS)} seconds.",
+        ) from None
+    except Exception as e:  # noqa: BLE001 - the text of an error can hold the link
+        raise PublishError(UPLOAD_FAILED, f"The upload of {f.path!r} failed ({type(e).__name__}).") from None
+    finally:
+        _UPLOADING.reset(token)
+        handle.close()
+    if not 200 <= response.status_code < 300:
+        raise PublishError(
+            UPLOAD_FAILED,
+            f"The upload of {f.path!r} was refused with HTTP {response.status_code}. "
+            "If the file changed while it was published, publish again.",
+        )
+
+
+class _Uploads:
+    """Upload the files of a pending version: links in batches of at most
+    ``batch`` paths, asked for the next files that wait, and asked again
+    for a file whose link is too old. Each link is used one time."""
+
+    def __init__(
+        self, server: ToolCaller, http: httpx.AsyncClient, bundle: Bundle, version_id: str,
+        files: list[BundleFile], batch: int, clock: Callable[[], float],
+    ) -> None:
+        self._server = server
+        self._http = http
+        self._bundle = bundle
+        self._version_id = version_id
+        self._batch = batch
+        self._clock = clock
+        self._waiting: deque[BundleFile] = deque(files)
+        self._links: dict[str, _Link] = {}
+        self._lock = asyncio.Lock()
+
+    async def _link(self, f: BundleFile) -> _Link:
+        async with self._lock:
+            link = self._links.pop(f.path, None)
+            if link is not None and self._clock() < link.deadline:
+                return link
+            asked = [f.path, *(w.path for w in list(self._waiting)[: self._batch - 1])]
+            asked_at = self._clock()
+            data = await _call(
+                self._server, TOOL_UPLOAD_LINKS, {"version_id": self._version_id, "paths": asked},
+                CALL_TIMEOUT_SECONDS,
+            )
+            links = _links(data, asked, asked_at)
+            if f.path not in links:
+                raise _invalid_answer(TOOL_UPLOAD_LINKS)
+            link = links.pop(f.path)
+            self._links.update(links)
+            return link
+
+    async def _worker(self) -> None:
+        while self._waiting:
+            f = self._waiting.popleft()
+            await _put(self._http, await self._link(f), self._bundle, f)
+
+    async def run(self) -> None:
+        workers = [asyncio.create_task(self._worker()) for _ in range(min(UPLOAD_CONCURRENCY, len(self._waiting)))]
+        try:
+            await asyncio.gather(*workers)
+        finally:
+            for task in workers:
+                task.cancel()
+            # Each task is awaited, so no error of a task is logged with its text.
+            await asyncio.gather(*workers, return_exceptions=True)
+
+
+def upload_client() -> httpx.AsyncClient:
+    """The HTTP client of the uploads. The object store is a host on the
+    internet: the client goes out through the proxy of the environment of the
+    machine (``HTTPS_PROXY``), as the clients of the channels do. It never
+    follows a redirect."""
+    return httpx.AsyncClient(
+        trust_env=True,
+        follow_redirects=False,
+        timeout=httpx.Timeout(UPLOAD_TIMEOUT_SECONDS, connect=UPLOAD_CONNECT_TIMEOUT_SECONDS),
+    )
+
+
+# --- The publish -----------------------------------------------------------
+
+
+def _check_arguments(path: Any, title: Any, artifact_id: Any) -> tuple[str, str, str | None]:
+    if not isinstance(path, str) or not path.strip():
+        raise PublishError(INVALID_ARGUMENTS, "Give the path of the file or folder to publish.")
+    if not isinstance(title, str) or not title.strip():
+        raise PublishError(INVALID_ARGUMENTS, "Give a title for the artifact.")
+    if artifact_id is None or artifact_id == "":
+        return path, title.strip(), None
+    try:
+        canonical = str(uuid.UUID(artifact_id)) if isinstance(artifact_id, str) else None
+    except ValueError:
+        canonical = None
+    if canonical is None:
+        raise PublishError(INVALID_ARGUMENTS, "artifact_id is not the ID of an artifact.")
+    return path, title.strip(), canonical
+
+
+async def publish_bundle(
+    workspace: Path | str,
+    path: Any,
+    title: Any,
+    *,
+    server: ToolCaller,
+    artifact_id: Any = None,
+    on_behalf_of: str | None = None,
+    http: httpx.AsyncClient | None = None,
+    kit_dir: Path | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> Published:
+    """Publish the bundle of ``path`` (relative to ``workspace``, or absolute
+    below it) as a new artifact, or as a new version of ``artifact_id``.
+    ``on_behalf_of`` is the person of the session, when it has one. Raises
+    :class:`PublishError`."""
+    path, title, artifact_id = _check_arguments(path, title, artifact_id)
+    try:
+        bundle = await asyncio.to_thread(describe_bundle, workspace, path, kit_dir=kit_dir)
+    except BundleError as e:
+        raise PublishError(e.code.value, e.message) from None
+    hashed = await asyncio.to_thread(_hash_files, bundle)
+
+    begin: dict[str, Any] = {
+        "title": title,
+        "entry": bundle.entry,
+        "files": [{"path": f.path, "size": f.size, "sha256": sha} for f, sha in hashed],
+    }
+    if artifact_id is not None:
+        begin["artifact_id"] = artifact_id
+    if on_behalf_of is not None:
+        begin["on_behalf_of"] = on_behalf_of
+    started = await _call(server, TOOL_BEGIN, begin, CALL_TIMEOUT_SECONDS)
+    version_id = _string(started, "version_id", TOOL_BEGIN)
+    batch = min(_number(started, "link_batch_size", TOOL_BEGIN), MAX_LINK_BATCH)
+
+    own_client = http is None
+    client = upload_client() if http is None else http
+    try:
+        await _Uploads(server, client, bundle, version_id, [f for f, _ in hashed], batch, clock).run()
+    finally:
+        if own_client:
+            await client.aclose()
+
+    done = await _call(server, TOOL_COMPLETE, {"version_id": version_id}, COMPLETE_TIMEOUT_SECONDS)
+    return Published(
+        artifact_id=_string(done, "artifact_id", TOOL_COMPLETE),
+        version=_number(done, "version", TOOL_COMPLETE),
+        viewer_url=_http_url(_string(done, "viewer_url", TOOL_COMPLETE), TOOL_COMPLETE),
+        expires_at=str(done.get("expires_at") or ""),
+        title=title,
+    )
+
+
+# What the tool and the route need of the engine: the MCP servers of the catalog.
+ServerFactory = Callable[[str], Any]
+
+
+def _gateway_server(url: str) -> Any:
+    from nerve.mcp_gateway import McpGatewayServer
+
+    return McpGatewayServer(url, timeout=CALL_TIMEOUT_SECONDS)
+
+
+async def publish_artifact(
+    *,
+    workspace: Path | str,
+    servers: list[Any],
+    path: Any,
+    title: Any,
+    artifact_id: Any = None,
+    cause_id: str | None = None,
+    server_factory: ServerFactory | None = None,
+    http: httpx.AsyncClient | None = None,
+    kit_dir: Path | None = None,
+) -> Published:
+    """The publish of the tool ``publish_artifact`` and of the Publish button:
+    find the ``nerve-cloud`` server in ``servers`` (the catalog of the
+    engine), publish, and close the client. ``cause_id`` is the person for
+    whom the work runs (the cause of the session, or the person of the
+    button). Raises :class:`PublishError`."""
+    url = cloud_server_url(servers)
+    if url is None:
+        raise PublishError(SERVER_MISSING, SERVER_MISSING_SENTENCE)
+    server = (server_factory or _gateway_server)(url)
+    try:
+        return await publish_bundle(
+            workspace, path, title, server=server, artifact_id=artifact_id,
+            on_behalf_of=on_behalf_of(cause_id), http=http, kit_dir=kit_dir,
+        )
+    finally:
+        close: Callable[[], Awaitable[None]] | None = getattr(server, "close", None)
+        if close is not None:
+            await close()
+
+
+def result_text(published: Published) -> str:
+    """The text of the tool result: what the model can tell people. No
+    upload link and no ID of a person."""
+    return (
+        f"Published {json.dumps(published.title, ensure_ascii=False)} as version {published.version}.\n"
+        f"Viewer address: {published.viewer_url}\n"
+        "Who can see it: the members of this agent. A member can share this version "
+        "with everyone in the tenant with the Share button of the viewer.\n"
+        f"Artifact ID: {published.artifact_id} (give it as artifact_id to publish a new version of this artifact)\n"
+        + (f"Expires: {published.expires_at}\n" if published.expires_at else "")
+    ).rstrip("\n")
