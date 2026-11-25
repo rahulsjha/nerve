@@ -101,6 +101,8 @@ body {
 }
 .nk-table tbody tr:last-child td { border-bottom: none; }
 .nk-table th { font-weight: 600; color: var(--nk-muted); font-size: 13px; }
+.nk-more { display: block; margin: 12px auto; }
+.nk-more[hidden] { display: none; }
 .nk-table .nk-number { text-align: right; font-variant-numeric: tabular-nums; }
 .nk-sort {
   font: inherit;
@@ -177,7 +179,7 @@ th[aria-sort="descending"] .nk-sort-mark::after { content: " \2193"; opacity: 1;
 @media print {
   :root { color-scheme: light; }
   body { background: none; padding: 0; color: #000; }
-  .nk-toolbar .nk-button, .nk-md-toolbar { display: none; }
+  .nk-toolbar .nk-button, .nk-md-toolbar, .nk-more { display: none; }
   .nk-md, .nk-table { border: none; padding: 0; }
   .nk-md pre { white-space: pre-wrap; }
 }

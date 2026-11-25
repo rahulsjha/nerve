@@ -15,6 +15,13 @@ import { sourceTooLarge, type PageSource } from './source';
 type Order = 'ascending' | 'descending' | 'none';
 
 /**
+ * The most rows that the page draws at one time. Search and sort work on all
+ * rows of the data; "Show more rows" draws the next ones. A table at the
+ * cell limit drawn in full costs seconds and gigabytes in the browser.
+ */
+export const DRAWN_ROWS = 500;
+
+/**
  * A number as a table shows it: digits with an optional sign, currency
  * sign, thousands commas, decimals, exponent and a percent sign.
  */
@@ -32,9 +39,17 @@ function plural(n: number, word: string): string {
   return `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
 }
 
-/** The count text: "214 rows", or "8 of 214 rows" while a search hides rows. */
-export function countText(shown: number, total: number): string {
-  return shown === total ? plural(total, 'row') : `${shown.toLocaleString('en-US')} of ${plural(total, 'row')}`;
+const number = (n: number) => n.toLocaleString('en-US');
+
+/**
+ * The count text: "214 rows"; "8 of 214 rows" while a search hides rows;
+ * with rows that are not drawn yet, how many are shown of how many match:
+ * "500 of 9,999 rows shown", "500 of 1,234 matching rows shown (9,999 rows)".
+ */
+export function countText(drawn: number, matching: number, total: number): string {
+  if (drawn >= matching) return matching === total ? plural(total, 'row') : `${number(matching)} of ${plural(total, 'row')}`;
+  if (matching === total) return `${number(drawn)} of ${plural(total, 'row')} shown`;
+  return `${number(drawn)} of ${number(matching)} matching rows shown (${plural(total, 'row')})`;
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(
@@ -47,8 +62,10 @@ function element<K extends keyof HTMLElementTagNameMap>(
 }
 
 export interface TablePage {
-  /** The rows as they are shown, in order. */
+  /** The rows that match the search, in the order of the sort (drawn or not). */
   shownRows(): string[][];
+  /** The rows that are drawn, in order. */
+  drawnRows(): string[][];
   close(): void;
 }
 
@@ -61,7 +78,7 @@ export function startTable(root: HTMLElement, source: PageSource | null, win: Wi
   const tooLarge = source ? sourceTooLarge(source) : null;
   if (tooLarge) {
     root.append(element(doc, 'p', 'nk-empty', tooLarge));
-    return { shownRows: () => [], close: () => connection.close() };
+    return { shownRows: () => [], drawnRows: () => [], close: () => connection.close() };
   }
   let all: string[][];
   try {
@@ -69,11 +86,11 @@ export function startTable(root: HTMLElement, source: PageSource | null, win: Wi
   } catch (e) {
     if (!(e instanceof TableTooLarge)) throw e;
     root.append(element(doc, 'p', 'nk-empty', e.message));
-    return { shownRows: () => [], close: () => connection.close() };
+    return { shownRows: () => [], drawnRows: () => [], close: () => connection.close() };
   }
   if (all.length === 0) {
     root.append(element(doc, 'p', 'nk-empty', source ? 'The CSV file has no rows.' : 'This page has no table.'));
-    return { shownRows: () => [], close: () => connection.close() };
+    return { shownRows: () => [], drawnRows: () => [], close: () => connection.close() };
   }
 
   const header = all[0];
@@ -91,6 +108,10 @@ export function startTable(root: HTMLElement, source: PageSource | null, win: Wi
   let sortColumn = -1;
   let order: Order = 'none';
   let shown: number[] = [];
+  let drawn = 0;
+  // The numbers of a numeric column, made once when the column is sorted.
+  const numbers = new Map<number, Array<number | null>>();
+  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
   const page = element(doc, 'div', 'nk-table');
   const bar = element(doc, 'div', 'nk-toolbar');
@@ -132,7 +153,10 @@ export function startTable(root: HTMLElement, source: PageSource | null, win: Wi
   const tbody = element(doc, 'tbody');
   table.append(head, tbody);
   scroll.append(table);
-  page.append(bar, scroll);
+  const more = element(doc, 'button', 'nk-button nk-more');
+  more.type = 'button';
+  more.addEventListener('click', () => drawMore());
+  page.append(bar, scroll, more);
   root.append(page);
 
   function compare(a: number, b: number): number {
@@ -141,12 +165,13 @@ export function startTable(root: HTMLElement, source: PageSource | null, win: Wi
     let result: number;
     if (numeric[sortColumn]) {
       // Empty values go last in both orders.
-      const nx = numberOf(x);
-      const ny = numberOf(y);
+      const values = numbers.get(sortColumn)!;
+      const nx = values[a];
+      const ny = values[b];
       if (nx === null || ny === null) return nx === ny ? a - b : nx === null ? 1 : -1;
       result = nx - ny;
     } else {
-      result = x.localeCompare(y, undefined, { numeric: true, sensitivity: 'base' });
+      result = collator.compare(x, y);
     }
     if (order === 'descending') result = -result;
     return result || a - b;
@@ -158,19 +183,33 @@ export function startTable(root: HTMLElement, source: PageSource | null, win: Wi
     for (let i = 0; i < cells.length; i++) {
       if (words.every(word => lower[i].some(value => value.includes(word)))) shown.push(i);
     }
-    if (order !== 'none' && sortColumn >= 0) shown.sort(compare);
+    if (order !== 'none' && sortColumn >= 0) {
+      if (numeric[sortColumn] && !numbers.has(sortColumn)) numbers.set(sortColumn, cells.map(row => numberOf(row[sortColumn])));
+      shown.sort(compare);
+    }
+    tbody.replaceChildren();
+    drawn = 0;
+    drawMore();
+    headers.forEach((th, i) => th.setAttribute('aria-sort', i === sortColumn ? order : 'none'));
+  }
+
+  /** Draw the next DRAWN_ROWS rows of the matching rows. */
+  function drawMore(): void {
     const rows = doc.createDocumentFragment();
-    for (const index of shown) {
+    const end = Math.min(drawn + DRAWN_ROWS, shown.length);
+    for (let k = drawn; k < end; k++) {
       const tr = element(doc, 'tr');
-      cells[index].forEach((value, i) => {
-        const td = element(doc, 'td', numeric[i] ? 'nk-number' : undefined, value);
-        tr.append(td);
+      cells[shown[k]].forEach((value, i) => {
+        tr.append(element(doc, 'td', numeric[i] ? 'nk-number' : undefined, value));
       });
       rows.append(tr);
     }
-    tbody.replaceChildren(rows);
-    count.textContent = countText(shown.length, cells.length);
-    headers.forEach((th, i) => th.setAttribute('aria-sort', i === sortColumn ? order : 'none'));
+    tbody.append(rows);
+    drawn = end;
+    count.textContent = countText(drawn, shown.length, cells.length);
+    const left = shown.length - drawn;
+    more.hidden = left <= 0;
+    more.textContent = `Show ${number(Math.min(DRAWN_ROWS, left))} more rows`;
   }
 
   function sortBy(column: number): void {
@@ -195,6 +234,7 @@ export function startTable(root: HTMLElement, source: PageSource | null, win: Wi
   draw();
   return {
     shownRows: () => shown.map(i => cells[i]),
+    drawnRows: () => shown.slice(0, drawn).map(i => cells[i]),
     close: () => {
       clearTimeout(timer);
       connection.close();

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { countText, numberOf, startTable } from './table';
+import { countText, DRAWN_ROWS, numberOf, startTable } from './table';
 import { MAX_SOURCE_BYTES } from './source';
 import { testWindow } from './testWindow';
 
@@ -117,6 +117,42 @@ describe('the table page', () => {
     expect(root.textContent).toBe('The file is larger than 5 MiB. A page shows at most that.');
   });
 
+  it('draws at most DRAWN_ROWS rows, and the next ones on request', async () => {
+    vi.useFakeTimers();
+    const rows = Array.from({ length: 1200 }, (_, i) => `row-${i},${(i * 7919) % 1200}`);
+    const { root, rows: drawn, search, count, header, page } = setup(`name,value\n${rows.join('\n')}`);
+    const more = () => Array.from(root.querySelectorAll('button')).find(b => b.textContent?.startsWith('Show') && !b.hidden);
+    expect(drawn()).toHaveLength(DRAWN_ROWS);
+    expect(count()).toBe('500 of 1,200 rows shown');
+    expect(more()!.textContent).toBe('Show 500 more rows');
+    more()!.click();
+    expect(drawn()).toHaveLength(1000);
+    more()!.click();
+    expect(drawn()).toHaveLength(1200);
+    expect(count()).toBe('1,200 rows');
+    expect(more()).toBeUndefined();
+
+    // The search looks at all rows, also the ones that were never drawn.
+    await type(search, 'row-1199');
+    expect(drawn().map(r => r[0])).toEqual(['row-1199']);
+    expect(count()).toBe('1 of 1,200 rows');
+    await type(search, '1');
+    const matching = rows.filter(r => r.includes('1')).length;
+    expect(matching).toBeGreaterThan(DRAWN_ROWS);
+    expect(matching).toBeLessThan(1200);
+    expect(drawn()).toHaveLength(DRAWN_ROWS);
+    expect(count()).toBe(`500 of ${matching.toLocaleString('en-US')} matching rows shown (1,200 rows)`);
+    await type(search, '');
+
+    // The sort orders all rows: the first drawn row is the smallest of all.
+    header('value').click();
+    expect(page.shownRows().map(r => Number(r[1]))).toEqual([...Array(1200).keys()]);
+    expect(drawn()[0][1]).toBe('0');
+    expect(drawn()).toHaveLength(DRAWN_ROWS);
+    header('value').click();
+    expect(drawn()[0][1]).toBe('1199');
+  });
+
   it('says so for a file without rows', () => {
     const { root } = setup('');
     expect(root.textContent).toBe('The CSV file has no rows.');
@@ -138,8 +174,10 @@ describe('helpers', () => {
   });
 
   it('counts rows', () => {
-    expect(countText(1, 1)).toBe('1 row');
-    expect(countText(8, 214)).toBe('8 of 214 rows');
-    expect(countText(12000, 12000)).toBe('12,000 rows');
+    expect(countText(1, 1, 1)).toBe('1 row');
+    expect(countText(8, 8, 214)).toBe('8 of 214 rows');
+    expect(countText(9000, 9000, 9000)).toBe('9,000 rows');
+    expect(countText(500, 9999, 9999)).toBe('500 of 9,999 rows shown');
+    expect(countText(500, 1234, 9999)).toBe('500 of 1,234 matching rows shown (9,999 rows)');
   });
 });
