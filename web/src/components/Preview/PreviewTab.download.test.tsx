@@ -200,6 +200,20 @@ describe('the download of a kit page', () => {
     expect(screen.getByRole('group', { name: 'Slides' })).toBeInTheDocument();
   });
 
+  it('shows no deck controls and gets no download after a build that failed', async () => {
+    const say = await open(description('reports/index.html', 'folder', ['data.csv']));
+    say({ type: 'ready', kind: 'deck', canPrint: true, slides: 3, slide: 1 });
+    expect(screen.getByRole('group', { name: 'Slides' })).toBeInTheDocument();
+    const { ApiError } = await import('../../api/hosted');
+    getBundle().mockRejectedValue(new ApiError(422, JSON.stringify({ detail: { code: 'no_entry', message: 'The folder has no index.html.' } })));
+    act(() => usePreviewStore.getState().noteFileChange('/ws/reports/index.html'));
+    await settle();
+    expect(screen.queryByRole('group', { name: 'Slides' })).toBeNull();
+    say({ type: 'download' });
+    await settle();
+    expect(sourceReads()).toEqual([]);
+  });
+
   it('gets nothing for a page that said no ready', async () => {
     const say = await open(description('reports/cost.csv', 'csv', ['data.csv']));
     say({ type: 'download' });

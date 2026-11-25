@@ -205,6 +205,8 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
             failed.current = isStale(e) ? null : attempt;
             displayed.current = null;
             setDoc(null);
+            // No page is shown: no deck controls of the page that was.
+            setContent(null);
             setProblem(isStale(e) ? KEEPS_CHANGING : problemText(e));
           }
         }
