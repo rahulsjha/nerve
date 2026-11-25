@@ -13,11 +13,17 @@ A bundle has them in its reserved folder `nerve-kit/`. The
 | `nerve-kit/kit.css` | The styles of the table page and the Markdown page, light and dark |
 
 A page asks for a kit file with a relative address, for example
-`nerve-kit/deck.js` from a page at the root of the bundle, or
-`../nerve-kit/deck.js` from a page in a folder. When an HTML file of a bundle
-names a kit file in a `src` or `href` attribute, the bundle gets that file.
-Only these names are kit files. A workspace folder cannot have its own
-`nerve-kit/` folder in a bundle.
+`nerve-kit/deck.js`. The bundle gets the kit files that its entry page
+names: the `index.html` of a folder, or the one `.html` file of a page
+bundle. The runtime finds them by a search for the fixed addresses
+(`nerve-kit/` and one of the names above) in the first 1 MiB of the entry
+file; it does not parse the page. So a deck must be the entry page of its
+bundle, or the entry page must name the same kit files (another page of
+the folder then uses `../nerve-kit/deck.js` from a subfolder). An address
+in a code sample of the entry page adds that kit file too, which does no
+harm. Only these names are kit files. A workspace folder cannot have its
+own `nerve-kit/` folder in a bundle. An address with an encoded separator
+(`%2F`, `%5C`) names no file.
 
 Kit files load nothing from the network, set no cookie and use no storage.
 They work in a frame without an origin and under a policy that allows only
@@ -25,7 +31,8 @@ the files of the bundle.
 
 ## A deck
 
-Write the deck as one HTML page:
+Write the deck as one HTML page, as the entry of its bundle: the
+`index.html` of its folder, or a single `.html` file.
 
 ```html
 <!DOCTYPE html>
@@ -90,10 +97,14 @@ it, and no text of the file becomes markup of the page.
   text.
 - The download button of both pages asks the page around the frame for the
   file (`source.md` or `data.csv`): a frame of the kit cannot start a
-  download itself. The download is the whole file.
+  download itself. The download is the whole file. The page around the
+  frame decides by the kind of the bundle (a Markdown or a CSV bundle),
+  never by the kind that the page states.
 - Limits: the file is UTF-8 text of at most 5 MiB; a CSV file has at most
-  10,000 rows after the header row. Above a limit the bundle is refused with
-  a clear reason.
+  10,000 rows after the header row, 200 columns, and 200,000 cells (all
+  rows by the widest row). Above a limit the bundle is refused with a clear
+  reason, and the table page says so too. A field of any length within
+  these limits is fine.
 
 ## Messages
 

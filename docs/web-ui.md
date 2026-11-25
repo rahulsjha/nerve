@@ -199,9 +199,10 @@ The bundle of a path (`nerve/artifacts/bundle.py`):
   [artifact kit](artifact-kit.md) that draws it (a Markdown page or a table
   page), and the file itself as `source.md` or `data.csv`.
 
-A page of a bundle that names a file of the kit (`nerve-kit/deck.js` and
-the like) gets that file in the bundle, from the web build. A folder cannot
-have its own `nerve-kit/` folder.
+The entry page of a bundle that names a file of the kit
+(`nerve-kit/deck.js` and the like, found as text in its first 1 MiB) gets
+that file in the bundle, from the web build. A folder cannot have its own
+`nerve-kit/` folder.
 
 A symbolic link or a special file in the path or in the folder refuses the
 bundle. Files and folders whose name starts with a dot are left out, and a
@@ -309,9 +310,10 @@ canPrint, slides?, slide?}` at load and as the answer to `hello`, and
 `{type: "slide", slide, slides}` when the slide changes (slides count from
 1), and `{type: "download"}` when the person clicks the download button of a
 table or Markdown page. For `download` the tab saves the source file of the
-bundle (`data.csv` of a table page, `source.md` of a Markdown page) under the
-name of the workspace file; it does nothing for another kind or for a page
-that sent no `ready`. The frame cannot start a download itself. From the tab: `{type: "hello"}`, `{type: "slide", to: "next" | "prev" |
+bundle (`data.csv` of a CSV bundle, `source.md` of a Markdown bundle) under
+the name of the workspace file. The kind of the bundle in its description
+decides, never the kind that the page states: the tab does nothing for a
+bundle of another kind or for a page that sent no `ready`. The frame cannot start a download itself. From the tab: `{type: "hello"}`, `{type: "slide", to: "next" | "prev" |
 "first" | "last" | <number>}` and `{type: "present", on}`. The tab takes a
 message only from its own frame, checks each value, and uses none as markup
 or as an address. A page that sends no `ready` is a plain page.
@@ -722,8 +724,8 @@ npm install
 # Dev server (proxies to backend on :8900)
 npm run dev
 
-# Production build
-npx vite build
+# Production build (the web UI and the artifact kit)
+npm run build
 ```
 
 The dev server proxies `/api` and `/ws` to `localhost:8900`.

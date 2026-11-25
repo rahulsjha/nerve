@@ -15,10 +15,11 @@ description of the bundle of a path by these rules:
   (``source.md`` or ``data.csv``), for a download of the source.
 
 The kit is a set of static files of the web build (``web/src/kit/``), in
-the reserved folder ``nerve-kit/`` of a bundle. Each HTML file of a bundle
-that names a kit file (``src`` or ``href``, relative to the page) gets that
-file in the bundle. Only the fixed names of ``KIT_FILES`` are kit files, and
-a workspace folder cannot have its own ``nerve-kit/`` folder in a bundle.
+the reserved folder ``nerve-kit/`` of a bundle. The entry page of a bundle
+gets each kit file whose fixed address (``nerve-kit/<name>``) is in the
+first ``KIT_SCAN_BYTES`` of the entry file, found as bytes: the runtime
+parses no HTML. Only the fixed names of ``KIT_FILES`` are kit files, and a
+workspace folder cannot have its own ``nerve-kit/`` folder in a bundle.
 
 Every other path is refused. A symbolic link or a special file (a socket, a
 FIFO, a device) in the path or in the folder refuses the bundle. A folder or
@@ -34,7 +35,6 @@ file. A file that changed on disk changes the fingerprint.
 
 from __future__ import annotations
 
-import csv
 import dataclasses
 import hashlib
 import html
@@ -47,10 +47,8 @@ import stat
 from collections import OrderedDict
 from dataclasses import dataclass
 from enum import StrEnum
-from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
-from urllib.parse import unquote
 
 MIB = 1024 * 1024
 
@@ -86,6 +84,12 @@ SOURCE_BLOCK_ID = "nerve-kit-source"
 # (without the header row) of a table page.
 MAX_SOURCE_BYTES = 5 * MIB
 MAX_TABLE_ROWS = 10_000
+# The most columns and cells (all rows, the header row too, by the widest
+# row) of a table page. ``web/src/kit/table.ts`` has the same limits.
+MAX_TABLE_COLUMNS = 200
+MAX_TABLE_CELLS = 200_000
+# How much of the entry file is searched for the addresses of kit files.
+KIT_SCAN_BYTES = 1 * MIB
 
 # The type of a file, from its extension. Every other file is
 # ``DEFAULT_MEDIA_TYPE``. The type is never read from the content.
@@ -227,8 +231,9 @@ class Bundle:
 
     @property
     def modified_ns(self) -> int:
-        """The newest modification time of a file of the bundle."""
-        return max((f.mtime_ns for f in self.files), default=0)
+        """The newest modification time of a file of the bundle. Kit files
+        are left out: their time is the time of the build."""
+        return max((f.mtime_ns for f in self.files if f.source is not FileSource.KIT), default=0)
 
     @property
     def fingerprint(self) -> str:
@@ -424,59 +429,18 @@ class _Recent:
             self._values.popitem(last=False)
 
 
-# The kit names of an HTML file, and the size of the generated page of a
-# source file (or why it has none). No page bytes are kept.
-_KIT_NAMES = _Recent(256)
+# The kit names of an entry file, and the size of the generated page of a
+# source file or why it has none (a refusal code and its message). Each
+# key holds the identity of the file. Only small values that never change
+# are kept: no bytes, no exception.
+_ENTRY_KIT = _Recent(256)
 _PAGE_SIZES = _Recent(256)
 
-_SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*:", re.IGNORECASE)
-
-
-class _Addresses(HTMLParser):
-    """The values of the ``src`` and ``href`` attributes of an HTML text."""
-
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.values: list[str] = []
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        for name, value in attrs:
-            if name in ("src", "href") and value:
-                self.values.append(value)
-
-    handle_startendtag = handle_starttag
-
-
-def kit_name(address: str, folder: tuple[str, ...] = ()) -> str | None:
-    """The kit file that ``address`` names from a page in ``folder`` (the
-    names from the root of the bundle), or None. Only a relative address
-    that resolves to ``nerve-kit/<name>`` with a name of ``KIT_FILES``
-    names a kit file. This is the rule of ``resolveAddress`` of the web UI."""
-    value = address.strip()
-    if not value or _SCHEME.match(value) or value.startswith(("/", "\\")):
-        return None
-    bare = value.split("#", 1)[0].split("?", 1)[0]
-    names = list(folder)
-    for name in unquote(bare).split("/"):
-        if name in ("", "."):
-            continue
-        if name == "..":
-            if not names:
-                return None
-            names.pop()
-        else:
-            names.append(name)
-    if len(names) == 2 and names[0] == KIT_FOLDER and names[1] in KIT_FILES:
-        return names[1]
-    return None
-
-
-def kit_names(page: bytes, folder: tuple[str, ...] = ()) -> frozenset[str]:
-    """The kit files that the HTML text ``page`` names (see :func:`kit_name`)."""
-    parser = _Addresses()
-    parser.feed(page.decode("utf-8", errors="replace"))
-    parser.close()
-    return frozenset(n for n in (kit_name(v, folder) for v in parser.values) if n is not None)
+def kit_names(head: bytes) -> frozenset[str]:
+    """The kit files whose fixed address (``nerve-kit/<name>``) is in the
+    bytes ``head`` of an entry page. A plain search: an address in a code
+    sample of the page counts too, and only adds a kit file."""
+    return frozenset(name for name in KIT_FILES if f"{KIT_FOLDER}/{name}".encode() in head)
 
 
 def _open_below(workspace: Path, names: list[str], path: str, described: BundleFile | None = None) -> BinaryIO:
@@ -534,25 +498,26 @@ def _read_limited(handle: BinaryIO, path: str, max_bytes: int) -> bytes:
     return data
 
 
+def _entry_kit(workspace_real: Path, root: tuple[str, ...], kind: BundleKind, entry: BundleFile) -> frozenset[str]:
+    """The kit files that the entry page of a bundle names."""
+    if entry.source is FileSource.GENERATED:
+        return _PAGE_KIT[kind]
+    key = (str(workspace_real), root, entry.path, entry.size, entry.mtime_ns, entry.ctime_ns, entry.inode, entry.device)
+    names = _ENTRY_KIT.get(key)
+    if names is None:
+        with _open_below(workspace_real, [*root, *entry.path.split("/")], entry.path, entry) as handle:
+            names = kit_names(handle.read(KIT_SCAN_BYTES))
+        _ENTRY_KIT.put(key, names)
+    return names  # type: ignore[return-value]
+
+
 def _with_kit(
-    workspace_real: Path, root: tuple[str, ...], kind: BundleKind, files: tuple[BundleFile, ...], kit_dir: Path,
+    workspace_real: Path, root: tuple[str, ...], kind: BundleKind, entry: str, files: tuple[BundleFile, ...],
+    kit_dir: Path,
 ) -> tuple[BundleFile, ...]:
-    """``files`` and the kit files that their HTML files name."""
-    wanted: set[str] = set()
-    for f in files:
-        if f.media_type != "text/html":
-            continue
-        folder = tuple(f.path.split("/")[:-1])
-        if f.source is FileSource.GENERATED:
-            wanted |= _PAGE_KIT[kind]
-            continue
-        key = (str(workspace_real), root, f.path, f.size, f.mtime_ns, f.ctime_ns, f.inode, f.device)
-        names = _KIT_NAMES.get(key)
-        if names is None:
-            disk = [*root, *(f.origin or f.path).split("/")]
-            names = kit_names(_read_limited(_open_below(workspace_real, disk, f.path), f.path, MAX_FILE_BYTES), folder)
-            _KIT_NAMES.put(key, names)
-        wanted |= names  # type: ignore[arg-type]
+    """``files`` and the kit files that the entry page names."""
+    described = next(f for f in files if f.path == entry)
+    wanted = _entry_kit(workspace_real, root, kind, described)
     kit: list[BundleFile] = []
     for name in sorted(wanted):
         try:
@@ -619,13 +584,83 @@ def kit_page(kind: BundleKind, name: str, text: str) -> bytes:
     ).encode("utf-8")
 
 
-def _table_rows(text: str) -> int:
-    """The rows of a CSV text without the header row. Empty lines do not count."""
-    try:
-        rows = sum(1 for row in csv.reader(io.StringIO(text)) if row)
-    except csv.Error as e:
-        raise BundleError(BundleRefusal.NOT_TEXT, f"The CSV file cannot be read as a table ({e}).") from None
-    return max(rows - 1, 0)
+_CSV_SPECIAL = re.compile(r'[,"\r\n]')
+
+
+def table_shape(text: str) -> tuple[int, int]:
+    """The rows and the width (the most fields of a row) of a CSV text, by
+    the rules of ``web/src/kit/csv.ts``: fields between commas; a double
+    quote at the start of a field opens a quoted field that can hold
+    commas, line ends and ``""``; a line end is ``\\n``, ``\\r\\n`` or
+    ``\\r``; an empty line is no row; a byte order mark at the start is left
+    out. Only counts: no value is kept. Stops with a refusal as soon as a
+    row is wider than ``MAX_TABLE_COLUMNS``."""
+    n = len(text)
+    i = 1 if text.startswith("\ufeff") else 0
+    rows = width = 0
+    fields = 1
+    started = False
+    field_empty = True
+
+    def end_row() -> None:
+        nonlocal rows, width, fields, started, field_empty
+        if started:
+            rows += 1
+            width = max(width, fields)
+        fields, started, field_empty = 1, False, True
+
+    while i < n:
+        match = _CSV_SPECIAL.search(text, i)
+        j = n if match is None else match.start()
+        if j > i:
+            started, field_empty = True, False
+        if match is None:
+            break
+        c = text[j]
+        if c == '"' and field_empty:
+            started = True
+            k = j + 1
+            while True:
+                q = text.find('"', k)
+                if q == -1:
+                    # A quote that is not closed takes the rest of the text.
+                    i = n
+                    break
+                if q + 1 < n and text[q + 1] == '"':
+                    k = q + 2
+                    continue
+                field_empty = q == j + 1
+                i = q + 1
+                break
+            continue
+        if c == '"':
+            started, field_empty = True, False
+        elif c == ",":
+            fields += 1
+            started, field_empty = True, True
+            if fields > MAX_TABLE_COLUMNS:
+                raise _table_error(f"A row of the CSV file has more than {MAX_TABLE_COLUMNS} columns.")
+        else:
+            if c == "\r" and j + 1 < n and text[j + 1] == "\n":
+                j += 1
+            end_row()
+        i = j + 1
+    end_row()
+    return rows, width
+
+
+def _table_error(message: str) -> BundleError:
+    return BundleError(BundleRefusal.SOURCE_TOO_LARGE, f"{message} A table page shows at most "
+                       f"{MAX_TABLE_ROWS} rows, {MAX_TABLE_COLUMNS} columns and {MAX_TABLE_CELLS} cells.")
+
+
+def _check_table(text: str) -> None:
+    """Refuse a CSV text that is larger than a table page shows."""
+    rows, width = table_shape(text)
+    if rows - 1 > MAX_TABLE_ROWS:
+        raise _table_error(f"The CSV file has {rows - 1} rows.")
+    if rows * width > MAX_TABLE_CELLS:
+        raise _table_error(f"The CSV file has {rows * width} cells.")
 
 
 def _page_of(raw: bytes, kind: BundleKind, name: str) -> bytes:
@@ -636,12 +671,7 @@ def _page_of(raw: bytes, kind: BundleKind, name: str) -> bytes:
     except UnicodeDecodeError:
         raise BundleError(BundleRefusal.NOT_TEXT, "The file is not UTF-8 text.") from None
     if kind is BundleKind.CSV:
-        rows = _table_rows(text)
-        if rows > MAX_TABLE_ROWS:
-            raise BundleError(
-                BundleRefusal.SOURCE_TOO_LARGE,
-                f"The CSV file has {rows} rows. A table page shows at most {MAX_TABLE_ROWS} rows.",
-            )
+        _check_table(text)
     return kit_page(kind, name, text)
 
 
@@ -656,8 +686,9 @@ def _page_size(workspace_real: Path, parts: tuple[str, ...], st: os.stat_result,
         )
     key = (str(workspace_real), parts, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_dev, kind)
     known = _PAGE_SIZES.get(key)
-    if isinstance(known, BundleError):
-        raise known
+    if isinstance(known, tuple):
+        code, message = known
+        raise BundleError(code, message)
     if known is not None:
         return known  # type: ignore[return-value]
     source = BundleFile(
@@ -668,7 +699,7 @@ def _page_size(workspace_real: Path, parts: tuple[str, ...], st: os.stat_result,
     try:
         size = len(_page_of(raw, kind, name))
     except BundleError as e:
-        _PAGE_SIZES.put(key, e)
+        _PAGE_SIZES.put(key, (e.code, e.message))
         raise
     _PAGE_SIZES.put(key, size)
     return size
@@ -736,7 +767,8 @@ def describe_bundle(workspace: Path | str, path: str, *, kit_dir: Path | None = 
     if bundle.kind is BundleKind.IMAGE:
         return bundle
     root_parts = tuple(bundle.root.split("/")) if bundle.root else ()
-    return dataclasses.replace(bundle, files=_with_kit(workspace_real, root_parts, bundle.kind, bundle.files, kit_dir))
+    files = _with_kit(workspace_real, root_parts, bundle.kind, bundle.entry, bundle.files, kit_dir)
+    return dataclasses.replace(bundle, files=files)
 
 
 def open_bundle_file(bundle: Bundle, path: str) -> BinaryIO:

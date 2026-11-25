@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import re
+import traceback
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -17,13 +18,15 @@ from nerve.artifacts import bundle as bundle_module
 from nerve.artifacts.bundle import (
     CSV_SOURCE,
     KIT_FILES,
+    KIT_SCAN_BYTES,
+    MAX_TABLE_CELLS,
+    MAX_TABLE_COLUMNS,
     MARKDOWN_SOURCE,
     BundleError,
     BundleKind,
     BundleRefusal,
     FileSource,
     describe_bundle,
-    kit_name,
     kit_names,
     kit_page,
     read_bundle_file,
@@ -32,6 +35,7 @@ from nerve.artifacts.bundle import (
 REPO = Path(__file__).resolve().parent.parent
 FILES_JSON = REPO / "web" / "src" / "kit" / "files.json"
 BUILT_KIT = REPO / "web" / "dist" / "nerve-kit"
+CSV_CASES = REPO / "web" / "src" / "kit" / "csv-cases.json"
 
 
 @pytest.fixture
@@ -200,6 +204,55 @@ class TestSourceBundles:
         assert e.code is BundleRefusal.SOURCE_TOO_LARGE
         assert "4 rows" in e.message and "at most 3 rows" in e.message
 
+    def test_a_table_wider_than_the_page_shows(self, ws, kit):
+        header = ",".join(f"c{i}" for i in range(5000))
+        (ws / "wide.csv").write_text(header + "\n" + "x\n" * 9999)
+        e = _refused(ws, "wide.csv", kit)
+        assert e.code is BundleRefusal.SOURCE_TOO_LARGE
+        assert f"more than {MAX_TABLE_COLUMNS} columns" in e.message
+
+    def test_more_cells_than_the_page_shows(self, ws, kit):
+        line = ",".join(["1"] * 100)
+        rows = MAX_TABLE_CELLS // 100
+        (ws / "ok.csv").write_text("\n".join([line] * rows))
+        assert describe_bundle(ws, "ok.csv", kit_dir=kit).kind is BundleKind.CSV
+        (ws / "big.csv").write_text("\n".join([line] * (rows + 1)))
+        e = _refused(ws, "big.csv", kit)
+        assert e.code is BundleRefusal.SOURCE_TOO_LARGE and "cells" in e.message
+
+    def test_a_field_longer_than_128_kib_is_a_table(self, ws, kit):
+        text = 'id,note\n1,"' + "long text, with a comma\n" * 8000 + '"\n2,short\n'
+        (ws / "notes.csv").write_text(text)
+        b = describe_bundle(ws, "notes.csv", kit_dir=kit)
+        assert _source_of(read_bundle_file(b, "index.html"))["text"] == text
+
+    @pytest.mark.parametrize("case", json.loads(CSV_CASES.read_text()), ids=lambda c: c["name"])
+    def test_the_counts_agree_with_the_kit_parser(self, case):
+        # The same cases as web/src/kit/csv.test.ts.
+        assert bundle_module.table_shape(case["text"]) == (case["rows"], case["width"])
+
+    def test_a_refusal_is_new_at_each_description_and_keeps_no_bytes(self, ws, kit, monkeypatch):
+        monkeypatch.setattr(bundle_module, "MAX_TABLE_ROWS", 1)
+        (ws / "big.csv").write_text("h\n1\n2\n")
+        first = _refused(ws, "big.csv", kit)
+        second = _refused(ws, "big.csv", kit)
+        assert first is not second and first.message == second.message
+        depth = len(traceback.extract_tb(second.__traceback__))
+        assert len(traceback.extract_tb(_refused(ws, "big.csv", kit).__traceback__)) == depth
+        for value in bundle_module._PAGE_SIZES._values.values():
+            assert isinstance(value, (int, tuple))
+            assert not any(isinstance(v, (bytes, BaseException)) for v in (value if isinstance(value, tuple) else ()))
+
+    def test_the_shown_time_leaves_the_kit_out(self, ws, kit):
+        import os
+
+        source = ws / "notes.md"
+        source.write_text("x")
+        os.utime(source, ns=(10**18, 10**18))
+        os.utime(kit / "markdown.js", ns=(2 * 10**18, 2 * 10**18))
+        b = describe_bundle(ws, "notes.md", kit_dir=kit)
+        assert b.modified_ns == 10**18
+
     def test_a_quoted_line_break_is_one_row(self, ws, kit, monkeypatch):
         monkeypatch.setattr(bundle_module, "MAX_TABLE_ROWS", 1)
         (ws / "a.csv").write_text('h\n"one\ntwo\nthree"\n')
@@ -230,22 +283,21 @@ class TestSourceBundles:
 
 
 class TestKitRule:
-    def _page(self, ws, kit, html: str, name: str = "index.html") -> list[str]:
-        site = ws / "site"
-        site.mkdir(exist_ok=True)
-        (site / name).parent.mkdir(parents=True, exist_ok=True)
-        (site / name).write_text(html)
-        return [p for p in _paths(describe_bundle(ws, "site", kit_dir=kit)) if p.startswith("nerve-kit/")]
+    def _kit_of(self, ws, kit, files: dict[str, str], path: str = "site") -> list[str]:
+        for name, text in files.items():
+            (ws / "site" / name).parent.mkdir(parents=True, exist_ok=True)
+            (ws / "site" / name).write_text(text)
+        return [p for p in _paths(describe_bundle(ws, path, kit_dir=kit)) if p.startswith("nerve-kit/")]
 
-    def test_kit_files_are_added_exactly_when_a_page_names_them(self, ws, kit):
-        assert self._page(ws, kit, "<p>no kit</p>") == []
-        deck = '<link rel="stylesheet" href="nerve-kit/deck.css"><section class="slide"></section><script src="nerve-kit/deck.js"></script>'
-        assert self._page(ws, kit, deck) == ["nerve-kit/deck.css", "nerve-kit/deck.js"]
+    def test_kit_files_are_added_exactly_when_the_entry_names_them(self, ws, kit):
+        assert self._kit_of(ws, kit, {"index.html": "<p>no kit</p>"}) == []
+        deck = ('<link rel="stylesheet" href="nerve-kit/deck.css"><section class="slide"></section>'
+                '<script src="nerve-kit/deck.js"></script>')
+        assert self._kit_of(ws, kit, {"index.html": deck}) == ["nerve-kit/deck.css", "nerve-kit/deck.js"]
 
-    def test_a_page_in_a_folder_names_the_kit_of_the_root(self, ws, kit):
-        (ws / "site").mkdir()
-        (ws / "site" / "index.html").write_text("<p>start</p>")
-        assert self._page(ws, kit, '<script src="../nerve-kit/table.js"></script>', "part/page.html") == ["nerve-kit/table.js"]
+    def test_a_page_that_is_not_the_entry_adds_nothing(self, ws, kit):
+        files = {"index.html": "<p>start</p>", "part/page.html": '<script src="../nerve-kit/table.js"></script>'}
+        assert self._kit_of(ws, kit, files) == []
 
     def test_the_kit_files_of_a_page_bundle(self, ws, kit):
         (ws / "deck.html").write_text("<script src='./nerve-kit/deck.js?v=1#x'></script>")
@@ -254,31 +306,22 @@ class TestKitRule:
         assert b.file("nerve-kit/deck.js").source is FileSource.KIT
         assert read_bundle_file(b, "nerve-kit/deck.js") == b"/* deck.js */"
 
-    @pytest.mark.parametrize("address", [
-        "nerve-kit/unknown.js",
-        "nerve-kit/../deck.js",
-        "../nerve-kit/deck.js",
-        "/nerve-kit/deck.js",
-        "https://example.com/nerve-kit/deck.js",
-        "//example.com/nerve-kit/deck.js",
-        "nerve-kit/sub/deck.js",
-        "nerve-kit/../../../etc/passwd",
-        "nerve-kit/%2e%2e/%2e%2e/etc/passwd",
-        "nerve-kit",
-        "data:text/javascript,1",
-    ])
-    def test_no_address_names_a_path_outside_the_kit(self, ws, kit, address):
-        assert kit_name(address) is None
-        assert self._page(ws, kit, f'<script src="{address}"></script>') == []
+    def test_only_the_first_part_of_the_entry_is_searched(self, ws, kit):
+        head = "<!-- " + "x" * (KIT_SCAN_BYTES - 40) + " -->"
+        found = self._kit_of(ws, kit, {"index.html": head + '<script src="nerve-kit/deck.js"></script>'})
+        assert found == ["nerve-kit/deck.js"]
+        late = "<!-- " + "x" * KIT_SCAN_BYTES + " -->" + '<script src="nerve-kit/table.js"></script>'
+        assert self._kit_of(ws, kit, {"index.html": late}) == []
 
-    def test_an_encoded_address_and_entities_resolve_as_in_a_browser(self):
-        assert kit_name("nerve-kit/deck%2Ejs") == "deck.js"
-        assert kit_names(b'<link href="nerve-kit/kit&#46;css">') == frozenset({"kit.css"})
-        assert kit_name("../nerve-kit/deck.js", ("part",)) == "deck.js"
+    def test_an_address_in_a_code_sample_adds_the_file(self, ws, kit):
+        page = "<pre>&lt;script src=\"nerve-kit/table.js\"&gt;</pre>"
+        assert self._kit_of(ws, kit, {"index.html": page}) == ["nerve-kit/table.js"]
 
-    def test_a_name_in_script_text_or_a_comment_is_not_an_address(self):
-        page = b"<script>const a = '<script src=nerve-kit/deck.js>';</script><!-- <link href=nerve-kit/kit.css> -->"
-        assert kit_names(page) == frozenset()
+    def test_only_the_fixed_names_are_kit_files(self):
+        assert kit_names(b"nerve-kit/unknown.js nerve-kit/sub/deck.js nerve-kit/../deck.js /etc/passwd") == frozenset()
+        assert kit_names(b"nerve-kit/kit.css nerve-kit/markdown.js") == frozenset({"kit.css", "markdown.js"})
+        # A plain search: an encoded separator before the address is a false hit, which adds the file only.
+        assert kit_names(b"%2Fnerve-kit/deck.js") == frozenset({"deck.js"})
 
     def test_a_folder_cannot_have_its_own_kit_folder(self, ws, kit):
         site = ws / "site"
@@ -316,8 +359,8 @@ class TestTheBuild:
 
     def test_the_generated_pages_name_kit_files(self):
         for kind in (BundleKind.MARKDOWN, BundleKind.CSV):
-            assert kit_names(kit_page(kind, "x", "")) <= KIT_FILES
-            assert len(kit_names(kit_page(kind, "x", ""))) == 2
+            assert kit_names(kit_page(kind, "x", "")) == bundle_module._PAGE_KIT[kind]
+            assert len(bundle_module._PAGE_KIT[kind]) == 2
 
     @pytest.mark.skipif(not BUILT_KIT.is_dir(), reason="the web UI is not built")
     def test_the_runtime_finds_each_file_of_the_build(self, tmp_path):
