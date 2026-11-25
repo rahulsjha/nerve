@@ -357,6 +357,16 @@ class TestTheBuild:
         for source in [*files["scripts"].values(), *files["styles"].values()]:
             assert (REPO / "web" / source).is_file(), source
 
+    def test_the_pages_check_the_limits_of_the_runtime(self):
+        kit_src = REPO / "web" / "src" / "kit"
+        source = (kit_src / "source.ts").read_text()
+        csv_ts = (kit_src / "csv.ts").read_text()
+        assert "MAX_SOURCE_BYTES = 5 * 1024 * 1024;" in source
+        assert bundle_module.MAX_SOURCE_BYTES == 5 * 1024 * 1024
+        for name, value in (("MAX_TABLE_ROWS", bundle_module.MAX_TABLE_ROWS),
+                            ("MAX_TABLE_COLUMNS", MAX_TABLE_COLUMNS), ("MAX_TABLE_CELLS", MAX_TABLE_CELLS)):
+            assert f"export const {name} = {value:_};" in csv_ts, name
+
     def test_the_generated_pages_name_kit_files(self):
         for kind in (BundleKind.MARKDOWN, BundleKind.CSV):
             assert kit_names(kit_page(kind, "x", "")) == bundle_module._PAGE_KIT[kind]

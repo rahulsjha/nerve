@@ -4,7 +4,7 @@ import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
 import { postToHost } from './channel';
 import { textIsAddress } from './links';
-import type { PageSource } from './source';
+import { sourceTooLarge, type PageSource } from './source';
 
 /**
  * The Markdown page: the Markdown renderer of the chat (react-markdown with
@@ -55,6 +55,9 @@ const COMPONENTS: Options['components'] = { a: Anchor, img: Picture };
 
 export function MarkdownPage({ source }: { source: PageSource | null }) {
   if (!source) return <p className="nk-empty">This page has no text.</p>;
+  // Checked before the parse: the page does not rely on the runtime.
+  const tooLarge = sourceTooLarge(source);
+  if (tooLarge) return <p className="nk-empty">{tooLarge}</p>;
   return (
     <div className="nk-md-page">
       <div className="nk-toolbar nk-md-toolbar">

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { countText, numberOf, startTable } from './table';
+import { MAX_SOURCE_BYTES } from './source';
 import { testWindow } from './testWindow';
 
 const CSV = [
@@ -105,6 +106,15 @@ describe('the table page', () => {
     const { root } = setup(`${header}\n${'x\n'.repeat(9999)}`);
     expect(root.querySelector('table, td')).toBeNull();
     expect(root.textContent).toContain('more than 200 columns');
+  });
+
+  it('takes a source of exactly 5 MiB and refuses one byte more, before it parses', () => {
+    const exact = `a\n${'€'.repeat((MAX_SOURCE_BYTES - 2) / 3)}`;
+    expect(setup(exact).rows()).toHaveLength(1);
+    document.body.innerHTML = '';
+    const { root } = setup(`${exact}x`);
+    expect(root.querySelector('table')).toBeNull();
+    expect(root.textContent).toBe('The file is larger than 5 MiB. A page shows at most that.');
   });
 
   it('says so for a file without rows', () => {

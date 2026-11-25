@@ -1,6 +1,6 @@
 import { connectPage, postToHost } from './channel';
 import { parseCsv, TableTooLarge } from './csv';
-import type { PageSource } from './source';
+import { sourceTooLarge, type PageSource } from './source';
 
 /**
  * The table page: the rows of a CSV source, with a search, a sort by each
@@ -58,6 +58,11 @@ export function startTable(root: HTMLElement, source: PageSource | null, win: Wi
   const connection = connectPage(() => ({ type: 'ready', kind: 'table', canPrint: false }), undefined, win);
   if (source) doc.title = source.name;
   root.replaceChildren();
+  const tooLarge = source ? sourceTooLarge(source) : null;
+  if (tooLarge) {
+    root.append(element(doc, 'p', 'nk-empty', tooLarge));
+    return { shownRows: () => [], close: () => connection.close() };
+  }
   let all: string[][];
   try {
     all = source ? parseCsv(source.text) : [];

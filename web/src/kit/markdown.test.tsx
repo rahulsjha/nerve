@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { textIsAddress } from './links';
 import { MarkdownPage } from './markdown';
+import { MAX_SOURCE_BYTES } from './source';
 
 afterEach(() => {
   document.body.innerHTML = '';
@@ -55,6 +56,15 @@ describe('the Markdown page', () => {
     expect(textIsAddress('www.example.org', 'http://www.example.org')).toBe(true);
     expect(textIsAddress('alice@example.org', 'mailto:alice@example.org')).toBe(true);
     expect(textIsAddress('site', 'https://example.org')).toBe(false);
+  });
+
+  it('refuses a source one byte over 5 MiB, also of characters of several bytes, before it parses', () => {
+    for (const text of ['#'.repeat(MAX_SOURCE_BYTES + 1), `${'€'.repeat((MAX_SOURCE_BYTES - 2) / 3)}xyz`]) {
+      const { container, unmount } = show(text);
+      expect(container.querySelector('article')).toBeNull();
+      expect(container.textContent).toBe('The file is larger than 5 MiB. A page shows at most that.');
+      unmount();
+    }
   });
 
   it('asks the host for the download and starts none itself', async () => {

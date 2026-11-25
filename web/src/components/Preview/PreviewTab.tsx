@@ -69,12 +69,14 @@ function problemText(e: unknown): string {
 }
 
 /** The sandbox frame of the preview. A new key starts a new frame. */
-function PreviewFrame({ html, onContent, onFail, onShown, hostRef }: {
+function PreviewFrame({ html, id, onContent, onFail, onShown, hostRef }: {
   html: string;
+  /** The identity of the built document: a new one is handed over, also with the same text. */
+  id: number;
   onContent: (message: ContentMessage) => void;
   onFail: (reason: string) => void;
   /** Called with the document that the frame was just given. */
-  onShown: (html: string) => void;
+  onShown: (id: number) => void;
   hostRef: React.MutableRefObject<PreviewHost | null>;
 }) {
   const place = useRef<HTMLDivElement>(null);
@@ -98,8 +100,11 @@ function PreviewFrame({ html, onContent, onFail, onShown, hostRef }: {
 
   useEffect(() => {
     hostRef.current?.show(html);
-    onShown(html);
-  }, [html, hostRef, onShown]);
+    onShown(id);
+    // The identity decides a hand-over: a rebuild with the same text is a new
+    // document for the page's `ready`, and the text belongs to the identity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, hostRef, onShown]);
 
   // The keyboard guard makes this element `position: relative` for its veil,
   // so it fills the stage by its size, not by `inset`.
@@ -115,7 +120,7 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
   const hosted = useHostedStore(s => s.mode === 'external');
 
   const [bundle, setBundle] = useState<PreviewBundle | null>(null);
-  const [doc, setDoc] = useState<PreviewDocument | null>(null);
+  const [doc, setDoc] = useState<(PreviewDocument & { id: number }) | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [showSource, setShowSource] = useState(false);
@@ -127,9 +132,11 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
 
   const hostRef = useRef<PreviewHost | null>(null);
   /** The document of the frame, the bundle it was built from, and whether it said `ready`. */
-  const displayed = useRef<{ html: string; bundle: PreviewBundle; ready: boolean } | null>(null);
-  /** The document that the frame was given last. */
-  const shownHtml = useRef<string | null>(null);
+  const displayed = useRef<{ id: number; bundle: PreviewBundle; ready: boolean } | null>(null);
+  /** The identity of the document that the frame was given last. */
+  const shownId = useRef<number | null>(null);
+  /** Counts the built documents: each one has its own identity. */
+  const builds = useRef(0);
   const stageRef = useRef<HTMLDivElement>(null);
   /** The fingerprint of the document on screen. */
   const shown = useRef<string | null>(null);
@@ -180,8 +187,9 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
             failed.current = null;
             // The frame shows this document of this bundle from now on: a
             // `ready` of an earlier document does not count for it.
-            displayed.current = { html: built.html, bundle: next, ready: false };
-            setDoc(built);
+            builds.current += 1;
+            displayed.current = { id: builds.current, bundle: next, ready: false };
+            setDoc({ ...built, id: builds.current });
             setContent(null);
           }
           if (!failedBefore) setProblem(null);
@@ -240,8 +248,11 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
 
   const send = useCallback((message: HostMessage) => hostRef.current?.send(message), []);
 
-  const onShown = useCallback((html: string) => {
-    shownHtml.current = html;
+  const onShown = useCallback((id: number) => {
+    shownId.current = id;
+    // A frame that was just given the document has not said `ready` for it
+    // (also a new frame after Reload with the same document).
+    if (displayed.current?.id === id) displayed.current.ready = false;
   }, []);
 
   /**
@@ -254,7 +265,7 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
     // Only for the bundle of the document in the frame, after that document
     // was given to the frame and said `ready`; never for a newer description.
     const shown = displayed.current;
-    if (!shown || !shown.ready || shownHtml.current !== shown.html) return;
+    if (!shown || !shown.ready || shownId.current !== shown.id) return;
     const current = shown.bundle;
     // The kind of the bundle decides, never the kind that the page states.
     const file = DOWNLOAD_FILES[current.kind];
@@ -274,7 +285,7 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
       void download();
     } else if (message.type === 'ready') {
       const shown = displayed.current;
-      if (shown && shownHtml.current === shown.html) shown.ready = true;
+      if (shown && shownId.current === shown.id) shown.ready = true;
       setContent({ kind: message.kind, slides: message.slides ?? null, slide: message.slide ?? null });
       // A new document of the same deck: back to the slide the person was on.
       const wanted = lastSlide.current;
@@ -431,7 +442,7 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
               className="absolute inset-0 bg-bg-sunken"
             >
               <PreviewFrame
-                key={frameKey} html={doc.html} onContent={onContent} onFail={onFail} onShown={onShown} hostRef={hostRef}
+                key={frameKey} html={doc.html} id={doc.id} onContent={onContent} onFail={onFail} onShown={onShown} hostRef={hostRef}
               />
             </div>
           </>

@@ -103,7 +103,9 @@ it, and no text of the file becomes markup of the page.
 - Limits: the file is UTF-8 text of at most 5 MiB; a CSV file has at most
   10,000 rows after the header row, 200 columns, and 200,000 cells (all
   rows by the widest row). Above a limit the bundle is refused with a clear
-  reason, and the table page says so too. A field of any length within
+  reason. The Markdown page and the table page check the same limits
+themselves (the size in UTF-8 bytes first, before any parse), so a page
+that names a kit script and carries its own data gets the same refusal. A field of any length within
   these limits is fine.
 
 ## Messages

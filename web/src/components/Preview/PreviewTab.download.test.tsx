@@ -1,4 +1,4 @@
-import { act, render } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PreviewBundle, PreviewBundleKind } from '../../types/preview';
 import type { ContentMessage } from './messages';
@@ -23,11 +23,12 @@ vi.mock('../../api/websocket', () => ({
   },
 }));
 const hosts: Array<{ onContent: (m: ContentMessage) => void }> = [];
+const shows: string[] = [];
 vi.mock('./host', () => ({
   PreviewHost: class {
     constructor(options: { onContent: (m: ContentMessage) => void }) { hosts.push(options); }
     start() {}
-    show() {}
+    show(html: string) { shows.push(html); }
     send() {}
     focus() {}
     dispose() {}
@@ -76,6 +77,7 @@ async function open(bundle: PreviewBundle) {
 
 beforeEach(() => {
   hosts.length = 0;
+  shows.length = 0;
   downloads.length = 0;
   getFile().mockImplementation(async (_path: string, file: string) => encoder.encode(file === 'index.html' ? PAGE : 'a,b\n').slice().buffer);
   usePreviewStore.setState({ enabled: true, maxBytes: 10 * 1024 * 1024 });
@@ -155,6 +157,47 @@ describe('the download of a kit page', () => {
     await settle();
     expect(sourceReads()).toEqual([['reports/cost.csv', 'data.csv', 'f2']]);
     expect(downloads).toEqual([{ name: 'cost.csv', type: 'text/csv' }]);
+  });
+
+  it('hands a rebuild with the same text over again, and the page is ready again', async () => {
+    const say = await open(description('reports/cost.csv', 'csv', ['data.csv']));
+    expect(shows).toHaveLength(1);
+    say({ type: 'ready', kind: 'table', canPrint: false });
+    // A save without a change of bytes: a new fingerprint, the same document text.
+    getBundle().mockImplementation(async () => ({ ...description('reports/cost.csv', 'csv', ['data.csv']), fingerprint: 'f2' }));
+    act(() => usePreviewStore.getState().noteFileChange('/ws/reports/cost.csv'));
+    await settle();
+    expect(shows).toHaveLength(2);
+    expect(shows[1]).toBe(shows[0]);
+    // The ready of before does not count for the new document.
+    say({ type: 'download' });
+    await settle();
+    expect(sourceReads()).toEqual([]);
+    say({ type: 'ready', kind: 'table', canPrint: false });
+    say({ type: 'download' });
+    await settle();
+    expect(sourceReads()).toEqual([['reports/cost.csv', 'data.csv', 'f2']]);
+  });
+
+  it('does not hand the same description over twice', async () => {
+    await open(description('reports/cost.csv', 'csv', ['data.csv']));
+    act(() => usePreviewStore.getState().noteFileChange('/ws/reports/cost.csv'));
+    await settle();
+    expect(getBundle()).toHaveBeenCalledTimes(2);
+    expect(shows).toHaveLength(1);
+  });
+
+  it('shows the deck controls again after a rebuild with the same text', async () => {
+    const say = await open(description('reports/index.html', 'folder', []));
+    say({ type: 'ready', kind: 'deck', canPrint: true, slides: 3, slide: 1 });
+    expect(screen.getByRole('group', { name: 'Slides' })).toBeInTheDocument();
+    getBundle().mockImplementation(async () => ({ ...description('reports/index.html', 'folder', []), fingerprint: 'f2' }));
+    act(() => usePreviewStore.getState().noteFileChange('/ws/reports/index.html'));
+    await settle();
+    expect(shows).toHaveLength(2);
+    expect(screen.queryByRole('group', { name: 'Slides' })).toBeNull();
+    say({ type: 'ready', kind: 'deck', canPrint: true, slides: 3, slide: 1 });
+    expect(screen.getByRole('group', { name: 'Slides' })).toBeInTheDocument();
   });
 
   it('gets nothing for a page that said no ready', async () => {
