@@ -91,10 +91,14 @@ it, and no text of the file becomes markup of the page.
   parentheses, for example `the report (https://example.org/page)`, or the
   address once when the text is the address. A person can select and copy
   it. A link inside the page (`#name`, for example a footnote) stays a link.
+  A link with an unsafe address (`javascript:`, `data:`) shows its text
+  only, without the address.
 - The table page shows the first line of the file as the header. It has a
   search over all columns, a sort for each column (a column of numbers sorts
   by value) and the count of rows ("8 of 214 rows"). Each value is shown as
-  text.
+  text. The page draws at most 500 rows at one time; a **Show 500 more
+  rows** button draws the next ones, and the count says how many are shown
+  ("500 of 9,999 rows shown"). The search and the sort work on all rows.
 - The download button of both pages asks the page around the frame for the
   file (`source.md` or `data.csv`): a frame of the kit cannot start a
   download itself. The download is the whole file. The page around the
@@ -104,9 +108,9 @@ it, and no text of the file becomes markup of the page.
   10,000 rows after the header row, 200 columns, and 200,000 cells (all
   rows by the widest row). Above a limit the bundle is refused with a clear
   reason. The Markdown page and the table page check the same limits
-themselves (the size in UTF-8 bytes first, before any parse), so a page
-that names a kit script and carries its own data gets the same refusal. A field of any length within
-  these limits is fine.
+  themselves (the size in UTF-8 bytes first, before any parse), so a page
+  that names a kit script and carries its own data gets the same refusal.
+  A field of any length within these limits is fine.
 
 ## Messages
 
