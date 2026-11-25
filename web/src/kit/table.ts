@@ -1,5 +1,5 @@
 import { connectPage, postToHost } from './channel';
-import { parseCsv } from './csv';
+import { parseCsv, TableTooLarge } from './csv';
 import type { PageSource } from './source';
 
 /**
@@ -56,9 +56,16 @@ export interface TablePage {
 export function startTable(root: HTMLElement, source: PageSource | null, win: Window = window): TablePage {
   const doc = root.ownerDocument;
   const connection = connectPage(() => ({ type: 'ready', kind: 'table', canPrint: false }), undefined, win);
-  const all = source ? parseCsv(source.text) : [];
   if (source) doc.title = source.name;
   root.replaceChildren();
+  let all: string[][] = [];
+  try {
+    all = source ? parseCsv(source.text) : [];
+  } catch (e) {
+    if (!(e instanceof TableTooLarge)) throw e;
+    root.append(element(doc, 'p', 'nk-empty', e.message));
+    return { shownRows: () => [], close: () => connection.close() };
+  }
   if (all.length === 0) {
     root.append(element(doc, 'p', 'nk-empty', source ? 'The CSV file has no rows.' : 'This page has no table.'));
     return { shownRows: () => [], close: () => connection.close() };

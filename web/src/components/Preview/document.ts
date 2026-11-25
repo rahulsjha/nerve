@@ -163,6 +163,9 @@ export function resolveAddress(address: string, folder: string, files: ReadonlyS
   if (SCHEME.test(value) || value.startsWith('/') || value.startsWith('\\')) return null;
   const bare = value.split('#')[0].split('?')[0];
   if (!bare) return null;
+  // An encoded separator names no file: the content server of a publish
+  // refuses it too, so the preview does the same.
+  if (/%(2f|5c)/i.test(bare)) return null;
   let decoded: string;
   try {
     decoded = decodeURIComponent(bare);

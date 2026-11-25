@@ -100,6 +100,13 @@ describe('the table page', () => {
     expect(document.querySelector('a[download]')).toBeNull();
   });
 
+  it('says so for a table larger than the page shows, and draws no cell', () => {
+    const header = Array.from({ length: 5000 }, (_, i) => `c${i}`).join(',');
+    const { root } = setup(`${header}\n${'x\n'.repeat(9999)}`);
+    expect(root.querySelector('table, td')).toBeNull();
+    expect(root.textContent).toContain('more than 200 columns');
+  });
+
   it('says so for a file without rows', () => {
     const { root } = setup('');
     expect(root.textContent).toBe('The CSV file has no rows.');

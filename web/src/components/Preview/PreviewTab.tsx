@@ -241,10 +241,10 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
    * `ready`, gets nothing.
    */
   const download = useCallback(async () => {
-    const kind = contentRef.current?.kind;
-    const file = kind ? DOWNLOAD_FILES[kind] : undefined;
     const current = bundleRef.current;
-    if (!file || !current?.files.some(f => f.path === file)) return;
+    // The kind of the bundle decides, never the kind that the page states.
+    const file = current ? DOWNLOAD_FILES[current.kind] : undefined;
+    if (!contentRef.current || !file || !current?.files.some(f => f.path === file)) return;
     try {
       const bytes = await api.getPreviewFile(path, file, current.fingerprint);
       const type = current.files.find(f => f.path === file)?.type ?? 'application/octet-stream';

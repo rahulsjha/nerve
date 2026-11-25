@@ -1,4 +1,4 @@
-import type { HostMessage } from '../components/Preview/messages';
+import { MAX_SLIDES, type HostMessage } from '../components/Preview/messages';
 import { connectPage, postToHost } from './channel';
 
 /**
@@ -65,6 +65,9 @@ export function startDeck(doc: Document = document, win: Window = window): Deck 
   const root = doc.documentElement;
   root.classList.add(DECK);
   let current = total > 0 ? 1 : 0;
+  // A host takes at most MAX_SLIDES: a longer deck works with its keys and
+  // says no slide numbers to the host.
+  const counted = total > 0 && total <= MAX_SLIDES;
   let presenting = false;
 
   slides.forEach((slide, i) => {
@@ -111,7 +114,7 @@ export function startDeck(doc: Document = document, win: Window = window): Deck 
     if (next === current) return;
     current = next;
     show();
-    postToHost({ type: 'slide', slide: current, slides: total }, win);
+    if (counted) postToHost({ type: 'slide', slide: current, slides: total }, win);
   }
 
   function present(on: boolean): void {
@@ -134,7 +137,7 @@ export function startDeck(doc: Document = document, win: Window = window): Deck 
   doc.addEventListener('keydown', onKey);
   win.addEventListener('resize', onResize);
   const connection = connectPage(
-    () => (total > 0
+    () => (counted
       ? { type: 'ready', kind: 'deck', canPrint: true, slides: total, slide: current }
       : { type: 'ready', kind: 'deck', canPrint: true }),
     (message: HostMessage) => {

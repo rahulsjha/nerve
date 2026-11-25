@@ -112,6 +112,20 @@ describe('the download of a kit page', () => {
     expect(downloads).toEqual([]);
   });
 
+  it.each([
+    ['table', 'data.csv'],
+    ['markdown', 'source.md'],
+  ] as const)('gets nothing for an HTML folder whose page says it is a %s page', async (kind, file) => {
+    // The folder holds a file of the fixed name, and its page claims the kind.
+    const say = await open(description('reports/index.html', 'folder', [file]));
+    say({ type: 'ready', kind, canPrint: false });
+    say({ type: 'download' });
+    say({ type: 'download' });
+    await settle();
+    expect(sourceReads()).toEqual([]);
+    expect(downloads).toEqual([]);
+  });
+
   it('gets nothing for a page that said no ready', async () => {
     const say = await open(description('reports/cost.csv', 'csv', ['data.csv']));
     say({ type: 'download' });

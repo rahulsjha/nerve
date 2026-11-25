@@ -59,6 +59,7 @@ describe('resolveAddress', () => {
   it.each([
     'https://cdn.example.com/a.css', '//cdn.example.com/a.css', '/css/a.css', '../index.html', 'javascript:alert(1)',
     'missing.css', '', '%E0%A4%A', 'blob:https://example.com/x',
+    'css%2Fa.css', 'css%2fa.css', '%2Fcss/a.css', 'css%5Ca.css', 'css%5ca.css',
   ])('finds no file for %s', address => {
     expect(resolveAddress(address, '', files)).toBeNull();
   });

@@ -113,6 +113,14 @@ describe('the deck helper', () => {
     expect(t.print).toHaveBeenCalledTimes(1);
   });
 
+  it('says no slide numbers to the host for more slides than a host takes', () => {
+    const { t, deck } = setup('<section class="slide"></section>'.repeat(10_001));
+    expect(t.of('ready')).toEqual([{ ...base, type: 'ready', kind: 'deck', canPrint: true }]);
+    deck.go('next');
+    expect(deck.slide).toBe(2);
+    expect(t.of('slide')).toEqual([]);
+  });
+
   it('says ready with no slides for a page without slides', () => {
     const { t, deck } = setup('<p>No slides</p>');
     expect(deck.slide).toBe(0);
