@@ -320,7 +320,7 @@ or as an address. A page that sends no `ready` is a plain page.
 that imports another file, a link to another page of the bundle) does not
 work in the preview: only what the entry page names goes into the document,
 and the frame has no network. Text files are read as UTF-8. A Markdown page
-shows the alt text of an image, not the image. `window.print()`
+shows the alt text of an image, not the image, and the address of a link as text. `window.print()`
 and forms do nothing in the frame.
 
 ### Setup

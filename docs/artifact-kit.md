@@ -79,7 +79,11 @@ it, and no text of the file becomes markup of the page.
 - The Markdown page uses the Markdown renderer of the chat (GitHub tables,
   task lists, code colors). It shows raw HTML of the file as text. A block
   of a diagram, a chart or a widget shows as code. An image shows its alt
-  text. A link opens in a new tab where the frame allows it.
+  text. A link does not open a page (the frame of a kit page cannot open
+  one): it shows as plain text, its text and then its address in
+  parentheses, for example `the report (https://example.org/page)`, or the
+  address once when the text is the address. A person can select and copy
+  it. A link inside the page (`#name`, for example a footnote) stays a link.
 - The table page shows the first line of the file as the header. It has a
   search over all columns, a sort for each column (a column of numbers sorts
   by value) and the count of rows ("8 of 214 rows"). Each value is shown as

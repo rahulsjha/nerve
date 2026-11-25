@@ -1,8 +1,9 @@
-import type { ReactNode } from 'react';
+import { Children, isValidElement, type ReactNode } from 'react';
 import ReactMarkdown, { type Options } from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
 import { postToHost } from './channel';
+import { textIsAddress } from './links';
 import type { PageSource } from './source';
 
 /**
@@ -11,9 +12,11 @@ import type { PageSource } from './source';
  * chat draws as diagrams, charts or widgets: such a block is shown as code.
  *
  * react-markdown renders no raw HTML of the source, and removes unsafe
- * addresses such as `javascript:`. A link opens in a new tab (a frame of
- * the kit cannot open one, so it does nothing there), and a link to `#id`
- * moves in the page. An image shows its alt text: a page loads no file.
+ * addresses such as `javascript:`. A frame of the kit cannot open another
+ * page, so a link is plain text: its text and then its address in
+ * parentheses, or the address once when the text is the address. A person
+ * can select and copy it. A link to `#id` stays a link: it moves in the
+ * page. An image shows its alt text: a page loads no file.
  *
  * The download button sends `download` to the host, which downloads the
  * source file of the bundle (`source.md`).
@@ -22,9 +25,26 @@ import type { PageSource } from './source';
 const REMARK_PLUGINS: NonNullable<Options['remarkPlugins']> = [remarkGfm];
 const REHYPE_PLUGINS: NonNullable<Options['rehypePlugins']> = [rehypeHighlight];
 
+/** The text of React children, for the comparison with an address. */
+function textOf(children: ReactNode): string {
+  return Children.toArray(children).map(child => {
+    if (typeof child === 'string' || typeof child === 'number') return String(child);
+    if (isValidElement<{ children?: ReactNode }>(child)) return textOf(child.props.children);
+    return '';
+  }).join('');
+}
+
 function Anchor({ href, children }: { href?: string; children?: ReactNode }) {
   if (href?.startsWith('#')) return <a href={href}>{children}</a>;
-  return <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
+  if (!href) return <span className="nk-md-link">{children}</span>;
+  if (textIsAddress(textOf(children), href)) return <span className="nk-md-link">{children}</span>;
+  return (
+    <span className="nk-md-link">
+      {children}
+      {' '}
+      <span className="nk-md-address">({href})</span>
+    </span>
+  );
 }
 
 function Picture({ alt }: { alt?: string }) {

@@ -105,6 +105,10 @@ export function startTable(root: HTMLElement, source: PageSource | null, win: Wi
     th.setAttribute('aria-sort', 'none');
     if (numeric[i]) th.classList.add('nk-number');
     const button = element(doc, 'button', 'nk-sort', name);
+    // The sort arrow is a picture of aria-sort: not part of the name.
+    const mark = element(doc, 'span', 'nk-sort-mark');
+    mark.setAttribute('aria-hidden', 'true');
+    button.append(mark);
     button.type = 'button';
     button.title = `Sort by ${name}`;
     button.addEventListener('click', () => sortBy(i));

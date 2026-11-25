@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { textIsAddress } from './links';
 import { MarkdownPage } from './markdown';
 
 afterEach(() => {
@@ -35,11 +36,25 @@ describe('the Markdown page', () => {
     expect(container.querySelector('svg')).toBeNull();
   });
 
-  it('removes an unsafe link address and opens other links in a new tab', () => {
-    show('[bad](javascript:alert(1)) [site](https://example.com) [part](#notes)');
-    expect(screen.getByText('bad').closest('a')!.getAttribute('href') ?? '').not.toMatch(/javascript/i);
-    expect(screen.getByText('site').closest('a')).toHaveAttribute('target', '_blank');
-    expect(screen.getByText('part').closest('a')).not.toHaveAttribute('target');
+  it('shows a link as its text and its address, as plain text', () => {
+    const { container } = show(
+      '[the report](https://example.org/page) and https://example.org/plain and [bad](javascript:alert(1))'
+      + ' and [**bold** words](https://example.org/b) and [part](#notes) and <https://example.org/x>',
+    );
+    const article = container.querySelector('article')!;
+    expect(article.textContent).toContain('the report (https://example.org/page)');
+    expect(article.textContent).toContain('bold words (https://example.org/b)');
+    expect(article.textContent).toContain('and https://example.org/plain and');
+    expect(article.textContent).not.toContain('https://example.org/plain (');
+    expect(article.textContent).not.toContain('https://example.org/x (');
+    expect(article.textContent).not.toMatch(/javascript/i);
+    expect(Array.from(article.querySelectorAll('a')).map(a => a.getAttribute('href'))).toEqual(['#notes']);
+  });
+
+  it('knows when the text of a link is its address', () => {
+    expect(textIsAddress('www.example.org', 'http://www.example.org')).toBe(true);
+    expect(textIsAddress('alice@example.org', 'mailto:alice@example.org')).toBe(true);
+    expect(textIsAddress('site', 'https://example.org')).toBe(false);
   });
 
   it('asks the host for the download and starts none itself', async () => {

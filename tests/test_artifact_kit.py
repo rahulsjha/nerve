@@ -168,6 +168,29 @@ class TestSourceBundles:
             read_bundle_file(b, "index.html")
         assert caught.value.code is BundleRefusal.CHANGED
 
+    def test_a_write_with_the_same_size_and_time_changes_the_fingerprint(self, ws, kit):
+        import os
+
+        source = ws / "reports" / "notes.md"
+        source.write_text("one")
+        st = source.stat()
+        first = describe_bundle(ws, "reports/notes.md", kit_dir=kit)
+        source.write_text("two")
+        os.utime(source, ns=(st.st_atime_ns, st.st_mtime_ns))
+        again = describe_bundle(ws, "reports/notes.md", kit_dir=kit)
+        assert again.fingerprint != first.fingerprint
+        assert _source_of(read_bundle_file(again, "index.html"))["text"] == "two"
+
+    def test_the_generated_page_takes_the_identity_of_its_source(self, ws, kit):
+        source = ws / "reports" / "notes.md"
+        source.write_text("x")
+        st = source.stat()
+        b = describe_bundle(ws, "reports/notes.md", kit_dir=kit)
+        for f in (b.file("index.html"), b.file(MARKDOWN_SOURCE)):
+            assert (f.mtime_ns, f.ctime_ns, f.inode, f.device) == (st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_dev)
+        kit_file = b.file("nerve-kit/markdown.js")
+        assert kit_file.inode == (kit / "markdown.js").stat().st_ino
+
     def test_more_rows_than_a_table_page_shows(self, ws, kit, monkeypatch):
         monkeypatch.setattr(bundle_module, "MAX_TABLE_ROWS", 3)
         (ws / "ok.csv").write_text("h\n1\n\n2\n3\n")
