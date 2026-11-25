@@ -2147,10 +2147,18 @@ Response: {
 }
 ```
 
-`kind` is `folder`, `page` or `image`. A refused path: 403
-`outside_workspace`; 404 `not_found`; 422 `invalid_path`, `workspace_root`,
-`hidden`, `link`, `special_file`, `unsupported`, `no_entry`,
-`file_too_large`, `too_many_files`, `path_too_long`.
+`kind` is `folder`, `page`, `image`, `markdown` or `csv`. The bundle of a
+Markdown or CSV file has a generated `index.html`, the source file as
+`source.md` or `data.csv`, and the kit files that the page names (see
+[the artifact kit](artifact-kit.md)); its `root` is the folder of the file.
+A page of any bundle that names a kit file (`nerve-kit/<name>`) gets that
+file in `files`. A refused path: 403 `outside_workspace`; 404 `not_found`;
+422 `invalid_path`, `workspace_root`, `hidden`, `link`, `special_file`,
+`unsupported`, `no_entry`, `file_too_large`, `too_many_files`,
+`path_too_long`, `reserved_path` (a folder with its own `nerve-kit/`
+folder), `kit_missing` (the web UI is not built), `not_text` (a Markdown or
+CSV file that is not UTF-8 text), `source_too_large` (a Markdown or CSV file
+above 5 MiB, or a CSV file with more than 10,000 rows).
 
 #### `GET /api/preview/file?path=<path>&file=<file>&fingerprint=<fingerprint>`
 The bytes of the file `file` (relative to the root of the bundle of `path`).

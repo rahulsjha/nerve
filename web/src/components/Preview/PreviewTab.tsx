@@ -10,7 +10,8 @@ import { ChevronLeft, ChevronRight, CodeXml, Loader2, Lock, Play, RefreshCw, X }
 import { buildPreviewDocument, formatMiB, PreviewTimedOut, PreviewTooLarge, type PreviewDocument } from './document';
 import { PreviewHost } from './host';
 import { agoText, fileEventNamesBundle, POLL_MS } from './live';
-import type { ContentKind, ContentMessage, HostMessage } from './messages';
+import { downloadBlob } from '../Chat/rich/export';
+import { DOWNLOAD_FILES, type ContentKind, type ContentMessage, type HostMessage } from './messages';
 
 /**
  * The Preview tab of the side panel: the bundle of one workspace path, drawn
@@ -228,8 +229,36 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
 
   const send = useCallback((message: HostMessage) => hostRef.current?.send(message), []);
 
+  const contentRef = useRef<ContentState | null>(null);
+  useEffect(() => {
+    contentRef.current = content;
+  }, [content]);
+
+  /**
+   * `download` from a table or Markdown page: the source file of the bundle,
+   * which has a fixed name for the kind (`DOWNLOAD_FILES`). Saved under the
+   * name of the workspace file. A page of another kind, or one that said no
+   * `ready`, gets nothing.
+   */
+  const download = useCallback(async () => {
+    const kind = contentRef.current?.kind;
+    const file = kind ? DOWNLOAD_FILES[kind] : undefined;
+    const current = bundleRef.current;
+    if (!file || !current?.files.some(f => f.path === file)) return;
+    try {
+      const bytes = await api.getPreviewFile(path, file, current.fingerprint);
+      const type = current.files.find(f => f.path === file)?.type ?? 'application/octet-stream';
+      const name = current.path.split('/').pop() || file;
+      downloadBlob(new Blob([bytes], { type }), name);
+    } catch (e) {
+      if (alive.current) setProblem(problemText(e));
+    }
+  }, [path]);
+
   const onContent = useCallback((message: ContentMessage) => {
-    if (message.type === 'ready') {
+    if (message.type === 'download') {
+      void download();
+    } else if (message.type === 'ready') {
       setContent({ kind: message.kind, slides: message.slides ?? null, slide: message.slide ?? null });
       // A new document of the same deck: back to the slide the person was on.
       const wanted = lastSlide.current;
@@ -237,11 +266,11 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
         send({ type: 'slide', to: wanted });
       }
       if (presentingRef.current) send({ type: 'present', on: true });
-    } else {
+    } else if (message.type === 'slide') {
       lastSlide.current = message.slide;
       setContent(c => (c ? { ...c, slide: message.slide, slides: message.slides } : c));
     }
-  }, [send]);
+  }, [send, download]);
 
   const onFail = useCallback((reason: string) => setFrameError(reason), []);
 

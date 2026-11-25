@@ -193,7 +193,15 @@ The bundle of a path (`nerve/artifacts/bundle.py`):
   (required);
 - a file named `index.html`: its folder, as above;
 - another `.html` file: that one file;
-- an image (PNG, JPEG, GIF, WebP, AVIF, SVG): that one file.
+- an image (PNG, JPEG, GIF, WebP, AVIF, SVG): that one file;
+- a Markdown file (`.md`) or a CSV file (`.csv`): a generated `index.html`
+  that holds the text of the file as data, the page of the
+  [artifact kit](artifact-kit.md) that draws it (a Markdown page or a table
+  page), and the file itself as `source.md` or `data.csv`.
+
+A page of a bundle that names a file of the kit (`nerve-kit/deck.js` and
+the like) gets that file in the bundle, from the web build. A folder cannot
+have its own `nerve-kit/` folder.
 
 A symbolic link or a special file in the path or in the folder refuses the
 bundle. Files and folders whose name starts with a dot are left out, and a
@@ -209,7 +217,7 @@ the tab in the open chat. One tab for each path: a second open focuses it.
 
 **The header.** The path, "Updated … ago" (the newest change of a file of
 the bundle), **Reload the preview**, **Show the source** (`</>`, the text of
-the entry file), **Present** (the frame fills the screen) and the close
+the entry file, or of the Markdown or CSV file), **Present** (the frame fills the screen) and the close
 button of the panel. A page that says it is a deck gets slide controls
 ("3 / 12"); in Present the arrow keys, Page Up, Page Down, Home and End move
 the slides when the page has the keyboard. The footer says that the preview
@@ -299,7 +307,11 @@ on.
 `v: 1`. From the page: `{type: "ready", kind: "deck" | "table" | "markdown",
 canPrint, slides?, slide?}` at load and as the answer to `hello`, and
 `{type: "slide", slide, slides}` when the slide changes (slides count from
-1). From the tab: `{type: "hello"}`, `{type: "slide", to: "next" | "prev" |
+1), and `{type: "download"}` when the person clicks the download button of a
+table or Markdown page. For `download` the tab saves the source file of the
+bundle (`data.csv` of a table page, `source.md` of a Markdown page) under the
+name of the workspace file; it does nothing for another kind or for a page
+that sent no `ready`. The frame cannot start a download itself. From the tab: `{type: "hello"}`, `{type: "slide", to: "next" | "prev" |
 "first" | "last" | <number>}` and `{type: "present", on}`. The tab takes a
 message only from its own frame, checks each value, and uses none as markup
 or as an address. A page that sends no `ready` is a plain page.
@@ -307,7 +319,8 @@ or as an address. A page that sends no `ready` is a plain page.
 **Limits.** A page that loads files at run time (`fetch`, a module script
 that imports another file, a link to another page of the bundle) does not
 work in the preview: only what the entry page names goes into the document,
-and the frame has no network. Text files are read as UTF-8. `window.print()`
+and the frame has no network. Text files are read as UTF-8. A Markdown page
+shows the alt text of an image, not the image. `window.print()`
 and forms do nothing in the frame.
 
 ### Setup
@@ -739,12 +752,18 @@ before/after image diff in the pull request. When the CI job fails, its
 ## Build & Deploy
 
 ```bash
-# Build production bundle
-cd web && npx vite build
+# Build production bundle (the web UI, then the artifact kit)
+cd web && npm run build
 
-# Output goes to web/dist/
+# Output goes to web/dist/, the kit to web/dist/nerve-kit/
 # FastAPI serves this directory automatically
 ```
+
+`npm run build` ends with `node scripts/build-kit.mjs`, the second build:
+the files of the [artifact kit](artifact-kit.md) with fixed names
+(`web/src/kit/files.json`). Each script is one classic script that imports
+nothing. The build fails when a kit file names an address of the network or
+has a call that loads from it.
 
 ## State Management
 

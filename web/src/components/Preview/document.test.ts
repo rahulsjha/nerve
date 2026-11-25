@@ -522,4 +522,26 @@ describe('the builder over shapes of pages', () => {
     const error = await buildPreviewDocument(description, never, SMALL_LIMIT, 50).catch(e => e);
     expect(error).toBeInstanceOf(PreviewTimedOut);
   });
+
+  it('shows a generated table page with its kit files, and its source text in the source view', async () => {
+    // The form of `kit_page` in nerve/artifacts/bundle.py.
+    const text = 'name,note\nalice,"</script><script>window.bad=1</script>"\n';
+    const data = JSON.stringify({ name: 'cost.csv', text }).replace(/<\//g, '<\\/').replace(/<!/g, '\\u003c!');
+    const page = '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>cost.csv</title>\n'
+      + '<link rel="stylesheet" href="nerve-kit/kit.css">\n</head>\n<body>\n'
+      + `<script type="application/json" id="nerve-kit-source">${data}</script>\n`
+      + '<main id="nerve-kit-page"></main>\n<script src="nerve-kit/table.js"></script>\n</body>\n</html>\n';
+    const { description, read, asked } = bundle({
+      'index.html': page, 'data.csv': text, 'nerve-kit/kit.css': 'body{margin:0}', 'nerve-kit/table.js': 'window.kit=1',
+    }, 'index.html', 'csv');
+    const result = await buildPreviewDocument(description, read, LIMIT);
+    expect(result.source).toBe(text);
+    expect(asked.sort()).toEqual(['index.html', 'nerve-kit/kit.css', 'nerve-kit/table.js']);
+    const doc = parse(result.html);
+    const scripts = Array.from(doc.querySelectorAll('script'));
+    expect(scripts.map(s => s.getAttribute('type') ?? 'classic')).toEqual(['application/json', 'classic']);
+    expect(JSON.parse(scripts[0].textContent!)).toEqual({ name: 'cost.csv', text });
+    expect(decodeData(scripts[1].getAttribute('src')!)).toBe('window.kit=1');
+    expect(decodeData(doc.querySelector('link')!.getAttribute('href')!)).toBe('body{margin:0}');
+  });
 });

@@ -23,11 +23,25 @@ export const MAX_SLIDES = 10_000;
 
 /**
  * From the content: `ready` when it has loaded and as the answer to
- * `hello`; `slide` when the slide changes. Slides count from 1.
+ * `hello`; `slide` when the slide changes (slides count from 1);
+ * `download` when the person asks for the source file of a table or
+ * Markdown page. A content frame cannot start a download itself, so the
+ * host downloads the file of the bundle with the fixed name of the kind
+ * (`DOWNLOAD_FILES`). The message has no data.
  */
 export type ContentMessage =
   | { type: 'ready'; kind: ContentKind; canPrint: boolean; slides?: number; slide?: number }
-  | { type: 'slide'; slide: number; slides: number };
+  | { type: 'slide'; slide: number; slides: number }
+  | { type: 'download' };
+
+/**
+ * The file of a bundle that a `download` message asks for, by the kind of
+ * the page. A page of another kind has no download.
+ */
+export const DOWNLOAD_FILES: Readonly<Partial<Record<ContentKind, string>>> = {
+  table: 'data.csv',
+  markdown: 'source.md',
+};
 
 /** To the content. */
 export type HostMessage =
@@ -70,6 +84,7 @@ export function readContentMessage(data: unknown): ContentMessage | null {
     if (!isSlideCount(data.slides) || !isSlideOf(data.slide, data.slides)) return null;
     return { type: 'slide', slide: data.slide, slides: data.slides };
   }
+  if (data.type === 'download') return { type: 'download' };
   return null;
 }
 

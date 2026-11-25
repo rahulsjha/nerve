@@ -1,0 +1,131 @@
+import { act, render } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PreviewBundle, PreviewBundleKind } from '../../types/preview';
+import type { ContentMessage } from './messages';
+
+/**
+ * The `download` message of a table or Markdown page: the Preview tab
+ * downloads the source file of the bundle with the fixed name of the kind,
+ * and nothing for any other kind or for a page that said no `ready`.
+ */
+
+vi.mock('../../api/client', async (orig) => ({
+  ...(await orig<typeof import('../../api/client')>()),
+  api: new Proxy({} as Record<string, unknown>, {
+    get: (target, key: string) => (target[key] ??= vi.fn(async () => ({}))),
+  }),
+}));
+vi.mock('../../api/websocket', () => ({
+  ws: {
+    sendMessage: vi.fn(() => 'sent'), switchSession: vi.fn(), send: vi.fn(), connect: vi.fn(),
+    subscribeAgent: vi.fn(() => 'sent'), unsubscribeAgent: vi.fn(() => 'sent'), onOpen: vi.fn(() => () => {}),
+    answerInteraction: vi.fn(),
+  },
+}));
+const hosts: Array<{ onContent: (m: ContentMessage) => void }> = [];
+vi.mock('./host', () => ({
+  PreviewHost: class {
+    constructor(options: { onContent: (m: ContentMessage) => void }) { hosts.push(options); }
+    start() {}
+    show() {}
+    send() {}
+    focus() {}
+    dispose() {}
+  },
+}));
+const downloads: Array<{ name: string; type: string }> = [];
+vi.mock('../Chat/rich/export', () => ({
+  downloadBlob: (blob: Blob, name: string) => downloads.push({ name, type: blob.type }),
+}));
+
+const { api } = await import('../../api/client');
+const { useChatStore } = await import('../../stores/chatStore');
+const { usePreviewStore, resetPreviewConfig } = await import('../../stores/previewStore');
+const { SidePanel } = await import('../Chat/SidePanel');
+const { openPreview } = await import('./open');
+
+const encoder = new TextEncoder();
+const PAGE = '<!doctype html><html><body><main id="nerve-kit-page"></main></body></html>';
+
+function description(path: string, kind: PreviewBundleKind, extra: string[]): PreviewBundle {
+  return {
+    path, root: 'reports', root_path: '/ws/reports', kind, entry: 'index.html',
+    files: [
+      { path: 'index.html', size: PAGE.length, type: 'text/html' },
+      ...extra.map(p => ({ path: p, size: 4, type: p.endsWith('.csv') ? 'text/csv' : 'text/markdown' })),
+    ],
+    size: 0, fingerprint: 'f1', modified: Date.now(),
+  };
+}
+
+const getBundle = () => vi.mocked(api.getPreviewBundle);
+const getFile = () => vi.mocked(api.getPreviewFile);
+
+async function settle() {
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+}
+
+async function open(bundle: PreviewBundle) {
+  getBundle().mockImplementation(async () => bundle);
+  useChatStore.setState({ activeSession: 'session-1', panels: [], activePanelId: null, panelVisible: false });
+  act(() => openPreview(bundle.path));
+  render(<SidePanel />);
+  await settle();
+  return (message: ContentMessage) => act(() => hosts.at(-1)!.onContent(message));
+}
+
+beforeEach(() => {
+  hosts.length = 0;
+  downloads.length = 0;
+  getFile().mockImplementation(async (_path: string, file: string) => encoder.encode(file === 'index.html' ? PAGE : 'a,b\n').slice().buffer);
+  usePreviewStore.setState({ enabled: true, maxBytes: 10 * 1024 * 1024 });
+});
+
+afterEach(() => {
+  getBundle().mockReset();
+  getFile().mockReset();
+  resetPreviewConfig();
+  document.body.innerHTML = '';
+});
+
+const sourceReads = () => getFile().mock.calls.filter(([, file]) => file !== 'index.html');
+
+describe('the download of a kit page', () => {
+  it.each([
+    ['table', 'reports/cost.csv', 'csv', 'data.csv', 'cost.csv', 'text/csv'],
+    ['markdown', 'reports/notes.md', 'markdown', 'source.md', 'notes.md', 'text/markdown'],
+  ] as const)('a %s page gets the fixed file of its bundle', async (kind, path, bundleKind, file, name, type) => {
+    const say = await open(description(path, bundleKind, [file]));
+    say({ type: 'ready', kind, canPrint: kind === 'markdown' });
+    say({ type: 'download' });
+    await settle();
+    expect(sourceReads()).toEqual([[path, file, 'f1']]);
+    expect(downloads).toEqual([{ name, type }]);
+  });
+
+  it('gets nothing for a deck', async () => {
+    const say = await open(description('reports/index.html', 'folder', ['data.csv', 'source.md']));
+    say({ type: 'ready', kind: 'deck', canPrint: true, slides: 2, slide: 1 });
+    say({ type: 'download' });
+    await settle();
+    expect(sourceReads()).toEqual([]);
+    expect(downloads).toEqual([]);
+  });
+
+  it('gets nothing for a page that said no ready', async () => {
+    const say = await open(description('reports/cost.csv', 'csv', ['data.csv']));
+    say({ type: 'download' });
+    await settle();
+    expect(sourceReads()).toEqual([]);
+    expect(downloads).toEqual([]);
+  });
+
+  it('gets nothing when the bundle has no such file', async () => {
+    const say = await open(description('reports/page.html', 'page', []));
+    say({ type: 'ready', kind: 'table', canPrint: false });
+    say({ type: 'download' });
+    await settle();
+    expect(sourceReads()).toEqual([]);
+    expect(downloads).toEqual([]);
+  });
+});
