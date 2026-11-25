@@ -58,7 +58,7 @@ export function startTable(root: HTMLElement, source: PageSource | null, win: Wi
   const connection = connectPage(() => ({ type: 'ready', kind: 'table', canPrint: false }), undefined, win);
   if (source) doc.title = source.name;
   root.replaceChildren();
-  let all: string[][] = [];
+  let all: string[][];
   try {
     all = source ? parseCsv(source.text) : [];
   } catch (e) {
