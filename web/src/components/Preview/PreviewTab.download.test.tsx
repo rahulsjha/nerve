@@ -126,6 +126,37 @@ describe('the download of a kit page', () => {
     expect(downloads).toEqual([]);
   });
 
+  it('gets nothing for the old document while the next description is built', async () => {
+    // A folder (a page that claims a table) becomes a CSV bundle at the same path.
+    const say = await open(description('reports/cost.csv', 'folder', ['data.csv']));
+    say({ type: 'ready', kind: 'table', canPrint: false });
+    let finish: (value: ArrayBuffer) => void = () => {};
+    getFile().mockImplementation((_p: string, file: string) => (file === 'index.html'
+      ? new Promise<ArrayBuffer>(resolve => { finish = resolve; })
+      : Promise.resolve(encoder.encode('a,b\n').slice().buffer)));
+    getBundle().mockImplementation(async () => ({ ...description('reports/cost.csv', 'csv', ['data.csv']), fingerprint: 'f2' }));
+    act(() => usePreviewStore.getState().noteFileChange('/ws/reports/cost.csv'));
+    await settle();
+    // The new description is there, its document is not built yet.
+    say({ type: 'ready', kind: 'table', canPrint: false });
+    say({ type: 'download' });
+    await settle();
+    expect(sourceReads()).toEqual([]);
+    expect(downloads).toEqual([]);
+
+    // The new document is shown and says ready: now the download is its own.
+    finish(encoder.encode(PAGE).slice().buffer);
+    await settle();
+    say({ type: 'download' });
+    await settle();
+    expect(sourceReads()).toEqual([]);
+    say({ type: 'ready', kind: 'table', canPrint: false });
+    say({ type: 'download' });
+    await settle();
+    expect(sourceReads()).toEqual([['reports/cost.csv', 'data.csv', 'f2']]);
+    expect(downloads).toEqual([{ name: 'cost.csv', type: 'text/csv' }]);
+  });
+
   it('gets nothing for a page that said no ready', async () => {
     const say = await open(description('reports/cost.csv', 'csv', ['data.csv']));
     say({ type: 'download' });

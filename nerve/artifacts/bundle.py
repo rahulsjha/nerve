@@ -21,6 +21,11 @@ first ``KIT_SCAN_BYTES`` of the entry file, found as bytes: the runtime
 parses no HTML. Only the fixed names of ``KIT_FILES`` are kit files, and a
 workspace folder cannot have its own ``nerve-kit/`` folder in a bundle.
 
+A workspace file comes from the agent on the same machine, so the rules
+for it here are bounds on work, not isolation: a Markdown or CSV source is
+decoded as UTF-8 within ``MAX_SOURCE_BYTES``, and the rows, columns and
+cells of a CSV text are counted by a linear scan with limits.
+
 Every other path is refused. A symbolic link or a special file (a socket, a
 FIFO, a device) in the path or in the folder refuses the bundle. A folder or
 file whose name starts with a dot is left out of a folder, and a path that

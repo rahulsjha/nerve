@@ -17,7 +17,7 @@ A page asks for a kit file with a relative address, for example
 names: the `index.html` of a folder, or the one `.html` file of a page
 bundle. The runtime finds them by a search for the fixed addresses
 (`nerve-kit/` and one of the names above) in the first 1 MiB of the entry
-file; it does not parse the page. So a deck must be the entry page of its
+file; it does not parse the HTML of the page. So a deck must be the entry page of its
 bundle, or the entry page must name the same kit files (another page of
 the folder then uses `../nerve-kit/deck.js` from a subfolder). An address
 in a code sample of the entry page adds that kit file too, which does no

@@ -69,10 +69,12 @@ function problemText(e: unknown): string {
 }
 
 /** The sandbox frame of the preview. A new key starts a new frame. */
-function PreviewFrame({ html, onContent, onFail, hostRef }: {
+function PreviewFrame({ html, onContent, onFail, onShown, hostRef }: {
   html: string;
   onContent: (message: ContentMessage) => void;
   onFail: (reason: string) => void;
+  /** Called with the document that the frame was just given. */
+  onShown: (html: string) => void;
   hostRef: React.MutableRefObject<PreviewHost | null>;
 }) {
   const place = useRef<HTMLDivElement>(null);
@@ -96,7 +98,8 @@ function PreviewFrame({ html, onContent, onFail, hostRef }: {
 
   useEffect(() => {
     hostRef.current?.show(html);
-  }, [html, hostRef]);
+    onShown(html);
+  }, [html, hostRef, onShown]);
 
   // The keyboard guard makes this element `position: relative` for its veil,
   // so it fills the stage by its size, not by `inset`.
@@ -123,6 +126,10 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
   const [presentError, setPresentError] = useState<string | null>(null);
 
   const hostRef = useRef<PreviewHost | null>(null);
+  /** The document of the frame, the bundle it was built from, and whether it said `ready`. */
+  const displayed = useRef<{ html: string; bundle: PreviewBundle; ready: boolean } | null>(null);
+  /** The document that the frame was given last. */
+  const shownHtml = useRef<string | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   /** The fingerprint of the document on screen. */
   const shown = useRef<string | null>(null);
@@ -171,6 +178,9 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
             if (!alive.current) return;
             shown.current = next.fingerprint;
             failed.current = null;
+            // The frame shows this document of this bundle from now on: a
+            // `ready` of an earlier document does not count for it.
+            displayed.current = { html: built.html, bundle: next, ready: false };
             setDoc(built);
             setContent(null);
           }
@@ -185,6 +195,7 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
           } else {
             shown.current = null;
             failed.current = isStale(e) ? null : attempt;
+            displayed.current = null;
             setDoc(null);
             setProblem(isStale(e) ? KEEPS_CHANGING : problemText(e));
           }
@@ -229,10 +240,9 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
 
   const send = useCallback((message: HostMessage) => hostRef.current?.send(message), []);
 
-  const contentRef = useRef<ContentState | null>(null);
-  useEffect(() => {
-    contentRef.current = content;
-  }, [content]);
+  const onShown = useCallback((html: string) => {
+    shownHtml.current = html;
+  }, []);
 
   /**
    * `download` from a table or Markdown page: the source file of the bundle,
@@ -241,10 +251,14 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
    * `ready`, gets nothing.
    */
   const download = useCallback(async () => {
-    const current = bundleRef.current;
+    // Only for the bundle of the document in the frame, after that document
+    // was given to the frame and said `ready`; never for a newer description.
+    const shown = displayed.current;
+    if (!shown || !shown.ready || shownHtml.current !== shown.html) return;
+    const current = shown.bundle;
     // The kind of the bundle decides, never the kind that the page states.
-    const file = current ? DOWNLOAD_FILES[current.kind] : undefined;
-    if (!contentRef.current || !file || !current?.files.some(f => f.path === file)) return;
+    const file = DOWNLOAD_FILES[current.kind];
+    if (!file || !current.files.some(f => f.path === file)) return;
     try {
       const bytes = await api.getPreviewFile(path, file, current.fingerprint);
       const type = current.files.find(f => f.path === file)?.type ?? 'application/octet-stream';
@@ -259,6 +273,8 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
     if (message.type === 'download') {
       void download();
     } else if (message.type === 'ready') {
+      const shown = displayed.current;
+      if (shown && shownHtml.current === shown.html) shown.ready = true;
       setContent({ kind: message.kind, slides: message.slides ?? null, slide: message.slide ?? null });
       // A new document of the same deck: back to the slide the person was on.
       const wanted = lastSlide.current;
@@ -414,7 +430,9 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
               onKeyDown={onStageKey}
               className="absolute inset-0 bg-bg-sunken"
             >
-              <PreviewFrame key={frameKey} html={doc.html} onContent={onContent} onFail={onFail} hostRef={hostRef} />
+              <PreviewFrame
+                key={frameKey} html={doc.html} onContent={onContent} onFail={onFail} onShown={onShown} hostRef={hostRef}
+              />
             </div>
           </>
         )}
