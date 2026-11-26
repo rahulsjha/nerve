@@ -2225,13 +2225,18 @@ sends the newer one.
 Errors are `{"detail": {"code": "<code>", "message": "<sentence>"}}`. The
 `message` is a sentence for a person. 400 `invalid_arguments`; 404
 `not_found` (no artifact `artifact_id` of this agent); 409 `server_missing`
-(the catalog of the MCP gateway has no `nerve-cloud` server for this agent)
-and `upload_origins_missing` (`artifacts.upload_origins` is empty); 502
+(the catalog of the MCP gateway has no `nerve-cloud` server for this agent),
+`server_refused` (the gateway did not let the agent use the server: the
+policy of the tenant, or no working credential) and
+`upload_origins_missing` (`artifacts.upload_origins` is empty); 502
 `upload_failed` (an upload did not end: the message names the file and the
 HTTP status; also bytes that differ from the hashed ones when they are
 sent), `upload_origin_refused` (the platform returned an upload address
 outside `artifacts.upload_origins`; nothing was sent to any link of that
-answer) and `platform_error`; 503 `platform_unavailable`; 422 for every
+answer) and `platform_error` (also an answer of the platform that is not
+valid: a field that is not of its type, an `artifact_id` that is not the
+one of the version; the message then has no text of the answer); 503
+`platform_unavailable` and `platform_busy`; 422 for every
 other code: a refusal of the bundle (the codes of
 [`GET /api/preview/bundle`](#get-apipreviewbundlepathpath), and `changed`
 for a file that is not the described file when it is opened for the

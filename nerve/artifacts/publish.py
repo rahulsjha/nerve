@@ -24,8 +24,9 @@ and the Publish button of the Preview tab calls the same function
 An upload link goes to the ``PUT`` and nowhere else: not into a result, an
 error text, a log line or an exception that leaves this module. An error of
 an upload names the file and the HTTP status. The ``httpx`` logger names
-the address of each request it sends; :class:`_HideUploadRequests` drops
-those lines for the requests of an upload.
+the address of each request it sends, and the ``httpcore`` loggers the
+headers of each answer; while a task uploads, a record factory empties each
+record of these loggers (``_upload_record_factory``), whatever the levels.
 
 The runtime sends file bytes only to the object store: every link of an
 answer must have an origin of ``artifacts.upload_origins`` before any byte
@@ -48,6 +49,7 @@ import contextvars
 import hashlib
 import json
 import logging
+import re
 import time
 import uuid
 from collections import deque
@@ -156,6 +158,26 @@ UPLOAD_ORIGINS_MISSING_SENTENCE = (
     "Publishing is not configured on this agent: artifacts.upload_origins names no object store."
 )
 
+SERVER_REFUSED = "server_refused"
+PLATFORM_BUSY = "platform_busy"
+SERVER_REFUSED_SENTENCE = (
+    "The MCP gateway did not let this agent use the Nerve Cloud tools: the policy of the tenant "
+    "does not allow them, or the gateway has no working credential for them. An admin can check "
+    "the Nerve Cloud tools of the agent."
+)
+INVALID_ANSWER_SENTENCE = "The platform answer was not valid. Nothing more was done; try again later."
+# The fixed texts of the Nerve Cloud MCP server for a tool error without a
+# reason, each with the code and the sentence that the runtime gives.
+FIXED_TEXTS: tuple[tuple[str, str, str], ...] = (
+    ("The arguments are not valid.", PLATFORM_ERROR,
+     "The platform did not take the arguments of the publish. Update Nerve or the platform."),
+    ("The platform could not read this right now.", PLATFORM_UNAVAILABLE,
+     "The platform could not finish the publish right now. Try again in a minute."),
+    ("This agent already has calls to Nerve Cloud in progress.", PLATFORM_BUSY,
+     "The platform is busy with other calls of this agent. Try again in a few seconds."),
+)
+OTHER_ERROR_SENTENCE = "The platform answered the publish with an error. Try again later."
+
 SERVER_MISSING_SENTENCE = (
     "Nerve Cloud tools are turned off for this agent, so it cannot publish artifacts. "
     "An admin can turn them on for the agent."
@@ -198,18 +220,36 @@ class ToolCaller(Protocol):
 _UPLOADING: contextvars.ContextVar[bool] = contextvars.ContextVar("nerve_artifact_uploading", default=False)
 
 
-class _HideUploadRequests(logging.Filter):
-    """Drop the line of the ``httpx`` logger for a request of an upload: it
-    names the address, and the address of an upload is its link. A filter
-    runs in the task that logs, so it sees ``_UPLOADING`` of that task."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        return not _UPLOADING.get()
+# The loggers of the HTTP client and of its transport, with their children.
+# Their records name the address of a request and the headers of an
+# answer, and the store can repeat the link in a header (``Location``).
+HIDDEN_LOGGERS = ("httpx", "httpcore")
+HIDDEN_RECORD_TEXT = "artifact upload: the details of this HTTP record are not logged"
 
 
-_HTTPX_LOGGER = logging.getLogger("httpx")
-if not any(isinstance(f, _HideUploadRequests) for f in _HTTPX_LOGGER.filters):
-    _HTTPX_LOGGER.addFilter(_HideUploadRequests())
+def _hidden_logger(name: str) -> bool:
+    return any(name == root or name.startswith(root + ".") for root in HIDDEN_LOGGERS)
+
+
+def _upload_record_factory(previous: Callable[..., logging.LogRecord]) -> Callable[..., logging.LogRecord]:
+    """A record factory that empties each record of ``HIDDEN_LOGGERS`` made
+    while ``_UPLOADING`` is set in the task: a fixed text, no arguments, no
+    exception. A record factory runs for every record of the process,
+    whatever the levels, filters and handlers say, in the task that logs."""
+
+    def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
+        record = previous(*args, **kwargs)
+        if _UPLOADING.get() and _hidden_logger(record.name):
+            record.msg, record.args = HIDDEN_RECORD_TEXT, ()
+            record.exc_info, record.exc_text, record.stack_info = None, None, None
+        return record
+
+    factory.nerve_artifact_uploads = True  # type: ignore[attr-defined]
+    return factory
+
+
+if not getattr(logging.getLogRecordFactory(), "nerve_artifact_uploads", False):
+    logging.setLogRecordFactory(_upload_record_factory(logging.getLogRecordFactory()))
 
 
 # --- When and where it exists ----------------------------------------------
@@ -307,9 +347,15 @@ def on_behalf_of(cause_id: str | None) -> str | None:
 # --- Answers of the server -------------------------------------------------
 
 
-def _refusal(text: str) -> PublishError:
+# A reason code of a later platform: lower-case words with ``_``.
+_REASON_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+
+
+def _refusal(text: str, known_paths: frozenset[str] = frozenset()) -> PublishError:
     """The error of a tool result with ``isError``: a refusal with a reason
-    of the platform, or one of its fixed texts."""
+    of the platform, or one of its fixed texts. No other text of the answer
+    goes into the error: a reason only when it is a code, a path of
+    ``upload_incomplete`` only when it is a file of the bundle."""
     try:
         data = json.loads(text)
     except ValueError:
@@ -318,20 +364,27 @@ def _refusal(text: str) -> PublishError:
         reason = data["reason"]
         sentence = REFUSAL_SENTENCES.get(reason)
         if sentence is None:
-            sentence = f"The platform refused the publish ({reason[:64]})."
+            if not _REASON_CODE.fullmatch(reason):
+                return PublishError(PLATFORM_ERROR, INVALID_ANSWER_SENTENCE)
+            sentence = f"The platform refused the publish ({reason})."
         paths = data.get("paths")
         if reason == "upload_incomplete" and isinstance(paths, list):
-            names = ", ".join(repr(p) for p in paths[:20] if isinstance(p, str))
+            names = ", ".join(repr(p) for p in paths[:20] if isinstance(p, str) and p in known_paths)
             if names:
                 sentence = f"{sentence} Files: {names}."
         return PublishError(reason, sentence)
     # A fixed text of the server: arguments that it does not take, a failure
-    # of the platform, or a busy agent.
-    shown = " ".join(text.split())[:300] or "no reason given"
-    return PublishError(PLATFORM_ERROR, f"The platform refused the publish: {shown}")
+    # of the platform, or a busy agent. None of them is a refusal.
+    for start, code, sentence in FIXED_TEXTS:
+        if text.strip().startswith(start):
+            return PublishError(code, sentence)
+    return PublishError(PLATFORM_ERROR, OTHER_ERROR_SENTENCE)
 
 
-async def _call(server: ToolCaller, name: str, arguments: dict[str, Any], timeout: float) -> dict[str, Any]:
+async def _call(
+    server: ToolCaller, name: str, arguments: dict[str, Any], timeout: float,
+    known_paths: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
     """Call ``name`` and return its result object, from the JSON of its text."""
     from nerve.mcp_gateway import POLICY_REFUSED, GatewayCallError
 
@@ -339,14 +392,14 @@ async def _call(server: ToolCaller, name: str, arguments: dict[str, Any], timeou
         result = await server.call_tool(name, arguments, timeout=timeout)
     except GatewayCallError as e:
         if e.code == POLICY_REFUSED:
-            raise PublishError(SERVER_MISSING, SERVER_MISSING_SENTENCE) from None
+            raise PublishError(SERVER_REFUSED, SERVER_REFUSED_SENTENCE) from None
         logger.warning("Artifact publish: %s did not answer (%s)", name, type(e).__name__)
         raise PublishError(
             PLATFORM_UNAVAILABLE,
             "The platform did not answer the publish. Try again in a minute.",
         ) from None
     if result.is_error:
-        raise _refusal(result.text)
+        raise _refusal(result.text, known_paths)
     try:
         data = json.loads(result.text)
     except ValueError:
@@ -358,7 +411,30 @@ async def _call(server: ToolCaller, name: str, arguments: dict[str, Any], timeou
 
 def _invalid_answer(name: str) -> PublishError:
     logger.warning("Artifact publish: the answer of %s is not valid", name)
-    return PublishError(PLATFORM_ERROR, "The platform gave an answer that the runtime cannot read. Try again later.")
+    return PublishError(PLATFORM_ERROR, INVALID_ANSWER_SENTENCE)
+
+
+def _uuid(data: dict[str, Any], key: str, name: str) -> str:
+    """A UUID of an answer, in its canonical lower-case form."""
+    value = data.get(key)
+    try:
+        if isinstance(value, str) and str(uuid.UUID(value)) == value:
+            return value
+    except ValueError:
+        pass
+    raise _invalid_answer(name)
+
+
+def _timestamp(data: dict[str, Any], key: str, name: str) -> str:
+    """A time of an answer: RFC 3339 with a time zone (``Z`` or an offset)."""
+    value = data.get(key)
+    if isinstance(value, str) and len(value) <= 40 and value.isascii() and not any(c.isspace() for c in value):
+        try:
+            if datetime.fromisoformat(value.replace("Z", "+00:00")).tzinfo is not None:
+                return value
+        except ValueError:
+            pass
+    raise _invalid_answer(name)
 
 
 def _string(data: dict[str, Any], key: str, name: str) -> str:
@@ -376,7 +452,19 @@ def _number(data: dict[str, Any], key: str, name: str) -> int:
 
 
 def _http_url(value: str, name: str) -> str:
-    if not (value.startswith("https://") or value.startswith("http://")) or any(c.isspace() for c in value):
+    """An absolute ``http`` or ``https`` address with a host and no user
+    information, of at most 2048 ASCII characters."""
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(value)
+        parts.port  # noqa: B018 - raises for a port that is not a number
+    except ValueError:
+        raise _invalid_answer(name) from None
+    if (
+        parts.scheme not in ("https", "http") or not parts.hostname or "@" in parts.netloc
+        or len(value) > 2048 or not value.isascii() or any(c.isspace() or ord(c) < 0x20 for c in value)
+    ):
         raise _invalid_answer(name)
     return value
 
@@ -646,7 +734,10 @@ async def publish_bundle(
     if on_behalf_of is not None:
         begin["on_behalf_of"] = on_behalf_of
     started = await _call(server, TOOL_BEGIN, begin, CALL_TIMEOUT_SECONDS)
-    version_id = _string(started, "version_id", TOOL_BEGIN)
+    begun_artifact = _uuid(started, "artifact_id", TOOL_BEGIN)
+    version_id = _uuid(started, "version_id", TOOL_BEGIN)
+    if artifact_id is not None and begun_artifact != artifact_id:
+        raise _invalid_answer(TOOL_BEGIN)
     batch = min(_number(started, "link_batch_size", TOOL_BEGIN), MAX_LINK_BATCH)
 
     own_client = http is None
@@ -668,12 +759,17 @@ async def publish_bundle(
     except BundleError:
         changed_after = True
 
-    done = await _call(server, TOOL_COMPLETE, {"version_id": version_id}, COMPLETE_TIMEOUT_SECONDS)
+    done = await _call(
+        server, TOOL_COMPLETE, {"version_id": version_id}, COMPLETE_TIMEOUT_SECONDS,
+        frozenset(f.path for f, _ in hashed),
+    )
+    if _uuid(done, "artifact_id", TOOL_COMPLETE) != begun_artifact:
+        raise _invalid_answer(TOOL_COMPLETE)
     return Published(
-        artifact_id=_string(done, "artifact_id", TOOL_COMPLETE),
+        artifact_id=begun_artifact,
         version=_number(done, "version", TOOL_COMPLETE),
         viewer_url=_http_url(_string(done, "viewer_url", TOOL_COMPLETE), TOOL_COMPLETE),
-        expires_at=str(done.get("expires_at") or ""),
+        expires_at=_timestamp(done, "expires_at", TOOL_COMPLETE),
         title=title,
         changed_after=changed_after,
     )

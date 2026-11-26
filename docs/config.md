@@ -2711,7 +2711,19 @@ MCP gateway itself. Each refusal reason of the platform is a sentence in
 the result, for example "Agents with restricted internet access cannot
 publish artifacts." for an agent with restricted egress. Without a
 `nerve-cloud` server in the catalog, the result says that Nerve Cloud tools
-are turned off for the agent.
+are turned off for the agent; when the gateway refuses the call by its
+policy (JSON-RPC `-32001`), the result says that the policy of the tenant
+does not allow the tools, or that the gateway has no working credential for
+them. A failure of the platform and a busy agent are said as such, not as
+refusals. Nerve checks the fields of each answer before it uses them (UUIDs,
+the version number, the time, the viewer address, the origin of each link);
+an answer that fails a check fails the publish with "The platform answer was
+not valid.", and no text of the answer goes into the result.
+
+While a task uploads, Nerve empties each log record of the `httpx` and
+`httpcore` loggers (and their children) to a fixed text, whatever their
+level: these records name the address of a request and the headers of an
+answer, and an object store can repeat the link in a header.
 
 Limits: a publish that stops after `begin_artifact_version` leaves a pending
 version, which the platform removes after 24 hours. Until the platform and
