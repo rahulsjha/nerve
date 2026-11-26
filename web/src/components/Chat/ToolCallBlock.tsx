@@ -6,6 +6,7 @@ import type { ToolCallBlockData } from '../../types/chat';
 import { EditToolBlock } from './tools/EditToolBlock';
 import { SendFileBlock } from './tools/SendFileBlock';
 import { PublishArtifactBlock } from './tools/PublishArtifactBlock';
+import { isPublishArtifactTool } from './tools/publishedArtifact';
 import { BashToolBlock } from './tools/BashToolBlock';
 import { FileToolBlock } from './tools/FileToolBlock';
 import { MemoryToolBlock } from './tools/MemoryToolBlock';
@@ -107,7 +108,7 @@ export function ToolCallBlock({
   const baseName = toolBaseName(block.tool);
   if (baseName === 'send_file') return <SendFileBlock block={block} />;
   // Nerve's publish_artifact: the viewer of the platform in a frame, or a link card.
-  if (baseName === 'publish_artifact') return <PublishArtifactBlock block={block} />;
+  if (isPublishArtifactTool(block.tool)) return <PublishArtifactBlock block={block} />;
 
   // Nerve's notification tools (`mcp__nerve__ask_user`, `mcp__nerve__notify`)
   if (baseName === 'ask_user') return <AskUserBlock block={block} />;

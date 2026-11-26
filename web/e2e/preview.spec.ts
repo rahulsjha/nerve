@@ -205,4 +205,3 @@ test.describe('on a phone of 390 by 844, hosted, with Publish', () => {
     await page.screenshot({ path: testInfo.outputPath('hosted-phone-publish.png') })
   })
 })
-

@@ -8,6 +8,17 @@
  * exactly the configured viewer origin; every other address is a link.
  */
 
+import { toolBaseName, toolServer } from '../../../utils/toolNames';
+
+/**
+ * True for Nerve's own `publish_artifact` (`mcp__nerve__publish_artifact`,
+ * or the bare name), not for a tool of that name of another MCP server.
+ */
+export function isPublishArtifactTool(tool: string): boolean {
+  const server = toolServer(tool);
+  return toolBaseName(tool) === 'publish_artifact' && (server === null || server === 'nerve');
+}
+
 const ADDRESS_LINE = /^Viewer address: (\S+)$/m;
 const VERSION = /^Published .* as version (\d+)\.$/m;
 

@@ -5,7 +5,7 @@ import { resetArtifactConfig, useArtifactStore } from '../../../stores/artifactS
 import type { ToolCallBlockData } from '../../../types/chat';
 import { isPinnedCall } from '../toolBursts';
 import { PublishArtifactBlock, VIEWER_ALLOW, VIEWER_FRAME_HEIGHT, VIEWER_SANDBOX } from './PublishArtifactBlock';
-import { readPublished, viewerFrameUrl } from './publishedArtifact';
+import { isPublishArtifactTool, readPublished, viewerFrameUrl } from './publishedArtifact';
 
 const VIEWER = 'https://artifacts.example.test';
 const ADDRESS = `${VIEWER}/t/0b9d6c1e-5c3f-4e43-9f0a-1d2c3b4a5f60/a/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d`;
@@ -150,5 +150,20 @@ describe('a publish_artifact call in the chat', () => {
 
   it('stays out of a tool burst', () => {
     expect(isPinnedCall(block(resultText()), new Set())).toBe(true);
+  });
+
+  it('is only Nerve\'s own tool, not a tool of that name of another server', () => {
+    expect(isPublishArtifactTool('mcp__nerve__publish_artifact')).toBe(true);
+    expect(isPublishArtifactTool('publish_artifact')).toBe(true);
+    expect(isPublishArtifactTool('mcp__other__publish_artifact')).toBe(false);
+    expect(isPinnedCall(block(resultText(), { tool: 'mcp__other__publish_artifact' }), new Set())).toBe(false);
+  });
+
+  it('routes a call of another server to the generic block', async () => {
+    hosted();
+    const { ToolCallBlock } = await import('../ToolCallBlock');
+    render(<ToolCallBlock block={block(resultText(), { tool: 'mcp__other__publish_artifact' })} />);
+    expect(document.querySelector('iframe')).toBeNull();
+    expect(screen.queryByRole('group', { name: /Published artifact/ })).toBeNull();
   });
 });
