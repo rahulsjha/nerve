@@ -22,11 +22,11 @@ vi.mock('../../api/websocket', () => ({
     answerInteraction: vi.fn(),
   },
 }));
-const hosts: Array<{ onContent: (m: ContentMessage) => void }> = [];
+const hosts: Array<{ onContent: (m: ContentMessage) => void; onHandOver?: () => void }> = [];
 const shows: string[] = [];
 vi.mock('./host', () => ({
   PreviewHost: class {
-    constructor(options: { onContent: (m: ContentMessage) => void }) { hosts.push(options); }
+    constructor(options: { onContent: (m: ContentMessage) => void; onHandOver?: () => void }) { hosts.push(options); }
     start() {}
     show(html: string) { shows.push(html); }
     send() {}
@@ -124,6 +124,9 @@ describe('the download of a kit page', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Show the source' })).toBeEnabled();
     expect(shows.length).toBe(shown);
+    // The frame gets the next document: the line goes.
+    act(() => hosts.at(-1)!.onHandOver?.());
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 
   it('gets nothing for a deck', async () => {

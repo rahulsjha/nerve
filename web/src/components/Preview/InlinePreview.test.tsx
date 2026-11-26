@@ -5,7 +5,9 @@ import type { PreviewBundle } from '../../types/preview';
 import type { ContentMessage } from './messages';
 
 interface FakeHost {
-  options: { onContent: (message: ContentMessage) => void; onFail: (reason: string) => void };
+  options: {
+    onContent: (message: ContentMessage) => void; onFail: (reason: string) => void; onHandOver?: () => void;
+  };
   shown: string[];
   sent: unknown[];
   disposed: boolean;
@@ -166,6 +168,16 @@ describe('the inline preview', () => {
     expect(lastHost().sent).toEqual([]);
     act(() => lastHost().options.onContent({ type: 'ready', kind: 'deck', canPrint: true, slides: 6, slide: 3 }));
     expect(lastHost().sent).toEqual([{ type: 'slide', to: 'first' }]);
+  });
+
+  it('is no deck any more when the frame gets a new document, until the new page says so', async () => {
+    await show();
+    const figure = screen.getByRole('figure', { name: 'Preview of index.html' });
+    act(() => lastHost().options.onContent({ type: 'ready', kind: 'deck', canPrint: true, slides: 6, slide: 1 }));
+    expect(figure).toHaveClass('aspect-video');
+    act(() => lastHost().options.onHandOver?.());
+    expect(figure).not.toHaveClass('aspect-video');
+    expect(figure.querySelector('[inert]')).toBeNull();
   });
 
   it('keeps a page that is not a deck usable in place', async () => {
@@ -423,6 +435,23 @@ describe('the download of a table or Markdown page', () => {
     expect(screen.getByRole('status')).toHaveTextContent('The download failed: The files changed.');
     expect(screen.getByRole('figure', { name: 'Preview of sales.csv' })).toBeInTheDocument();
     expect(lastHost().disposed).toBe(false);
+  });
+
+  it('forgets a failed download when the frame gets a new document', async () => {
+    getBundle().mockImplementation(async () => table());
+    await show('/ws/reports/sales.csv');
+    getFile().mockImplementation(async (_path: string, file: string) => {
+      if (file === 'data.csv') {
+        throw new ApiError(409, JSON.stringify({ detail: { code: 'stale_description', message: 'The files changed.' } }));
+      }
+      return encoder.encode(PAGE).slice().buffer;
+    });
+    act(() => lastHost().options.onContent({ type: 'ready', kind: 'table', canPrint: false }));
+    act(() => lastHost().options.onContent({ type: 'download' }));
+    await settle();
+    expect(screen.getByRole('status')).toHaveTextContent('The download failed');
+    act(() => lastHost().options.onHandOver?.());
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 
   it('saves nothing for a bundle of another kind, whatever the page says', async () => {

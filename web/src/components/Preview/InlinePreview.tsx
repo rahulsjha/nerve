@@ -131,26 +131,29 @@ class FramePlace {
 }
 
 /** The sandbox frame. A new key starts a new frame; a new `id` hands over `html` again. */
-function SandboxFrame({ html, id, onContent, onFail, onShown, hostRef }: {
+function SandboxFrame({ html, id, onContent, onFail, onShown, onHandOver, hostRef }: {
   html: string;
   id: number;
   onContent: (message: ContentMessage) => void;
   onFail: (reason: string) => void;
   /** Called with the document that the frame was just given. */
   onShown: (id: number) => void;
+  /** A document went to the frame: what the page before said counts no more. */
+  onHandOver: () => void;
   /** The host of the frame, while it exists. */
   hostRef: React.MutableRefObject<PreviewHost | null>;
 }) {
   const place = useRef<HTMLDivElement>(null);
-  const handlers = useRef({ onContent, onFail });
+  const handlers = useRef({ onContent, onFail, onHandOver });
   useEffect(() => {
-    handlers.current = { onContent, onFail };
-  }, [onContent, onFail]);
+    handlers.current = { onContent, onFail, onHandOver };
+  }, [onContent, onFail, onHandOver]);
 
   useEffect(() => {
     const created = new PreviewHost({
       onContent: message => handlers.current.onContent(message),
       onFail: reason => handlers.current.onFail(reason),
+      onHandOver: () => handlers.current.onHandOver(),
     });
     if (place.current) created.start(place.current);
     hostRef.current = created;
@@ -238,7 +241,6 @@ function InlinePreviewFrame({ path }: { path: string }) {
             shown.current = next.fingerprint;
             builds.current += 1;
             displayed.current = { id: builds.current, bundle: next, ready: false };
-            setDeck(false);
             place.show({ html: built.html, id: builds.current });
           }
           setProblem(null);
@@ -306,6 +308,12 @@ function InlinePreviewFrame({ path }: { path: string }) {
     }
   }, [path]);
 
+  // A page that is not a deck until it says so, and no failed download of the page before.
+  const onHandOver = useCallback(() => {
+    setDeck(false);
+    setDownloadError(null);
+  }, []);
+
   const onFail = useCallback((reason: string) => {
     place.fail();
     setFrameError(reason);
@@ -342,7 +350,7 @@ function InlinePreviewFrame({ path }: { path: string }) {
             <div className="absolute inset-0" inert={deck}>
               <SandboxFrame
                 key={frameKey} html={doc.html} id={doc.id} onContent={onContent} onFail={onFail}
-                onShown={onShown} hostRef={hostRef}
+                onShown={onShown} onHandOver={onHandOver} hostRef={hostRef}
               />
             </div>
           )}
