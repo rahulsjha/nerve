@@ -19,7 +19,9 @@ import { sourceTooLarge, type PageSource } from './source';
  * page. An image shows its alt text: a page loads no file.
  *
  * The download button sends `download` to the host, which downloads the
- * source file of the bundle (`source.md`).
+ * source file of the bundle (`source.md`). It floats at the top right of
+ * the frame and shows while the pointer is over the page, while it has the
+ * keyboard, and always on a touch screen (`kit.css`).
  */
 
 const REMARK_PLUGINS: NonNullable<Options['remarkPlugins']> = [remarkGfm];
@@ -60,16 +62,15 @@ export function MarkdownPage({ source }: { source: PageSource | null }) {
   if (tooLarge) return <p className="nk-empty">{tooLarge}</p>;
   return (
     <div className="nk-md-page">
-      <div className="nk-toolbar nk-md-toolbar">
-        <button
-          type="button"
-          className="nk-button"
-          title="Download the Markdown file"
-          onClick={() => postToHost({ type: 'download' })}
-        >
-          Download
-        </button>
-      </div>
+      {/* Floats at the top right of the frame; shown while the pointer is over the page (kit.css). */}
+      <button
+        type="button"
+        className="nk-button nk-md-download"
+        title="Download the Markdown file"
+        onClick={() => postToHost({ type: 'download' })}
+      >
+        Download
+      </button>
       <article className="nk-md">
         <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={COMPONENTS}>
           {source.text}

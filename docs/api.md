@@ -2168,7 +2168,9 @@ found as text in its first 1 MiB) gets that file in `files`. A refused path: 403
 folder), `kit_missing` (the web UI is not built), `not_text` (a Markdown or
 CSV file that is not UTF-8 text), `source_too_large` (a Markdown or CSV file
 above 5 MiB, or a CSV file with more than 10,000 rows, 200 columns or
-200,000 cells).
+200,000 cells). 409 `stale_description` when a file changed while it was
+described (the entry page or the Markdown or CSV file is opened again after
+the walk): read the description again.
 
 #### `GET /api/preview/file?path=<path>&file=<file>&fingerprint=<fingerprint>`
 The bytes of the file `file` (relative to the root of the bundle of `path`).
