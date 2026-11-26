@@ -472,6 +472,35 @@ describe('the download of a table or Markdown page', () => {
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 
+  it('shows no line for a download that fails after the next document or after a newer download', async () => {
+    getBundle().mockImplementation(async () => table());
+    await show('/ws/reports/sales.csv');
+    const refusals: Array<(e: unknown) => void> = [];
+    getFile().mockImplementation((_path: string, file: string) => (file === 'data.csv'
+      ? new Promise<ArrayBuffer>((_resolve, reject) => { refusals.push(reject); })
+      : Promise.resolve(encoder.encode(PAGE).slice().buffer)));
+    const stale = () => new ApiError(409, JSON.stringify({ detail: { code: 'stale_description', message: 'The files changed.' } }));
+    act(() => lastHost().options.onContent({ type: 'ready', kind: 'table', canPrint: false }));
+
+    // A download, then the frame gets the next document, then the download fails.
+    act(() => lastHost().options.onContent({ type: 'download' }));
+    act(() => lastHost().options.onHandOver?.());
+    refusals[0](stale());
+    await settle();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+
+    // Two downloads; the first fails after the second started.
+    act(() => lastHost().options.onContent({ type: 'ready', kind: 'table', canPrint: false }));
+    act(() => lastHost().options.onContent({ type: 'download' }));
+    act(() => lastHost().options.onContent({ type: 'download' }));
+    refusals[1](stale());
+    await settle();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    refusals[2](stale());
+    await settle();
+    expect(screen.getByRole('status')).toHaveTextContent('The download failed');
+  });
+
   it('saves nothing for a bundle of another kind, whatever the page says', async () => {
     await show();
     act(() => lastHost().options.onContent({ type: 'ready', kind: 'table', canPrint: false }));

@@ -111,6 +111,8 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
   const [presentError, setPresentError] = useState<string | null>(null);
   /** A download that failed: one line, and the page stays. */
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  /** Counts the downloads and the hand-overs: a failure shows only for the last download of the page in the frame. */
+  const downloads = useRef(0);
 
   const hostRef = useRef<PreviewHost | null>(null);
   /** The document of the frame, the bundle it was built from, and whether it said `ready`. */
@@ -248,11 +250,15 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
     // was given to the frame and said `ready`; never for a newer description.
     const shown = displayed.current;
     if (!shown || !shown.ready || shownId.current !== shown.id) return;
+    const attempt = ++downloads.current;
     setDownloadError(null);
     try {
       await downloadSource(path, shown.bundle);
     } catch (e) {
-      if (alive.current) setDownloadError(`The download failed: ${problemText(e, '')}`);
+      // A newer download, or a new document in the frame, decides the line.
+      if (alive.current && downloads.current === attempt) {
+        setDownloadError(`The download failed: ${problemText(e, '')}`);
+      }
     }
   }, [path]);
 
@@ -280,6 +286,7 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
   // No deck controls and no failed download of the page before: the new page says what it is.
   const onHandOver = useCallback(() => {
     setContent(null);
+    downloads.current += 1;
     setDownloadError(null);
   }, []);
 

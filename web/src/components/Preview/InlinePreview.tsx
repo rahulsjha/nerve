@@ -195,6 +195,8 @@ function InlinePreviewFrame({ path }: { path: string }) {
   const [deck, setDeck] = useState(false);
   /** A download that failed: one line under the frame, and the page stays. */
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  /** Counts the downloads and the hand-overs: a failure shows only for the last download of the page in the frame. */
+  const downloads = useRef(0);
 
   const alive = useRef(true);
   const running = useRef(false);
@@ -303,9 +305,13 @@ function InlinePreviewFrame({ path }: { path: string }) {
     } else if (message.type === 'download') {
       // Only for the bundle of the document in the frame, after it said `ready` (`downloadSource`).
       if (!isShown || !current.ready) return;
+      const attempt = ++downloads.current;
       setDownloadError(null);
       downloadSource(path, current.bundle).catch((e: unknown) => {
-        if (alive.current) setDownloadError(`The download failed: ${problemText(e, '')}`);
+        // A newer download, or a new document in the frame, decides the line.
+        if (alive.current && downloads.current === attempt) {
+          setDownloadError(`The download failed: ${problemText(e, '')}`);
+        }
       });
     }
   }, [path]);
@@ -313,6 +319,7 @@ function InlinePreviewFrame({ path }: { path: string }) {
   // A page that is not a deck until it says so, and no failed download of the page before.
   const onHandOver = useCallback(() => {
     setDeck(false);
+    downloads.current += 1;
     setDownloadError(null);
   }, []);
 
