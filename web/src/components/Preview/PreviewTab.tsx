@@ -10,8 +10,8 @@ import { ChevronLeft, ChevronRight, CodeXml, Loader2, Lock, Play, RefreshCw, X }
 import { buildPreviewDocument, type PreviewDocument } from './document';
 import { PreviewHost } from './host';
 import { agoText, fileEventNamesBundle, POLL_MS } from './live';
-import { downloadBlob } from '../Chat/rich/export';
-import { DOWNLOAD_FILES, type ContentKind, type ContentMessage, type HostMessage } from './messages';
+import { downloadSource } from './download';
+import type { ContentKind, ContentMessage, HostMessage } from './messages';
 import { isStale, MAX_RESTARTS, problemText } from './problems';
 
 /**
@@ -235,25 +235,16 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
   }, []);
 
   /**
-   * `download` from a table or Markdown page: the source file of the bundle,
-   * which has a fixed name for the kind (`DOWNLOAD_FILES`). Saved under the
-   * name of the workspace file. A page of another kind, or one that said no
-   * `ready`, gets nothing.
+   * `download` from a table or Markdown page (`downloadSource`). A page that
+   * said no `ready` gets nothing.
    */
   const download = useCallback(async () => {
     // Only for the bundle of the document in the frame, after that document
     // was given to the frame and said `ready`; never for a newer description.
     const shown = displayed.current;
     if (!shown || !shown.ready || shownId.current !== shown.id) return;
-    const current = shown.bundle;
-    // The kind of the bundle decides, never the kind that the page states.
-    const file = DOWNLOAD_FILES[current.kind];
-    if (!file || !current.files.some(f => f.path === file)) return;
     try {
-      const bytes = await api.getPreviewFile(path, file, current.fingerprint);
-      const type = current.files.find(f => f.path === file)?.type ?? 'application/octet-stream';
-      const name = current.path.split('/').pop() || file;
-      downloadBlob(new Blob([bytes], { type }), name);
+      await downloadSource(path, shown.bundle);
     } catch (e) {
       if (alive.current) setProblem(problemText(e));
     }

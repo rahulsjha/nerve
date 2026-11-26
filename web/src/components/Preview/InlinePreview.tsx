@@ -6,6 +6,7 @@ import { claimWidgetSlot, type WidgetSlot } from '../Chat/widgets/budget';
 import { useNear } from '../Chat/widgets/near';
 import { Loader2 } from '../ui/icons';
 import { buildPreviewDocument } from './document';
+import { downloadSource } from './download';
 import { PreviewHost } from './host';
 import { fileEventNamesBundle } from './live';
 import type { ContentMessage } from './messages';
@@ -21,8 +22,10 @@ import { isStale, MAX_RESTARTS, problemText } from './problems';
  * - A deck (a page that says `ready` with the kind `deck`) shows its first
  *   slide, 16 by 9, and takes no input. A click opens the Preview tab, which
  *   has the slide controls and Present.
- * - Every other page (an HTML page, a folder) is INLINE_HEIGHT high and
- *   works in place.
+ * - Every other page (an HTML page, a folder, the table page of a CSV file,
+ *   the page of a Markdown file) is INLINE_HEIGHT high and works in place.
+ *   The download button of a table or Markdown page saves its source file,
+ *   as in the tab (`downloadSource`).
  * - The frame takes one of the places of the widgets
  *   (`Chat/widgets/budget.ts`), so the chat runs at most MAX_LIVE_WIDGETS
  *   frames in all. The preview is built when the card comes near the screen,
@@ -119,11 +122,13 @@ class FramePlace {
 }
 
 /** The sandbox frame. A new key starts a new frame; a new `id` hands over `html` again. */
-function SandboxFrame({ html, id, onContent, onFail }: {
+function SandboxFrame({ html, id, onContent, onFail, onShown }: {
   html: string;
   id: number;
   onContent: (message: ContentMessage) => void;
   onFail: (reason: string) => void;
+  /** Called with the document that the frame was just given. */
+  onShown: (id: number) => void;
 }) {
   const place = useRef<HTMLDivElement>(null);
   const host = useRef<PreviewHost | null>(null);
@@ -147,9 +152,10 @@ function SandboxFrame({ html, id, onContent, onFail }: {
 
   useEffect(() => {
     host.current?.show(html);
+    onShown(id);
     // The identity decides a hand-over: each build is a new document, also with the same text.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
+  }, [id, onShown]);
 
   // The keyboard guard makes this element `position: relative`, so it fills its place by its size.
   return <div ref={place} className="h-full w-full" />;
@@ -182,6 +188,10 @@ function InlinePreviewFrame({ path }: { path: string }) {
   const shown = useRef<string | null>(null);
   const builds = useRef(0);
   const bundle = useRef<PreviewBundle | null>(null);
+  /** The document of the frame, the bundle it was built from, and whether it said `ready`. */
+  const displayed = useRef<{ id: number; bundle: PreviewBundle; ready: boolean } | null>(null);
+  /** The identity of the document that the frame was given last. */
+  const shownId = useRef<number | null>(null);
 
   useEffect(() => {
     alive.current = true;
@@ -214,6 +224,7 @@ function InlinePreviewFrame({ path }: { path: string }) {
             if (!alive.current || !place.holds) return;
             shown.current = next.fingerprint;
             builds.current += 1;
+            displayed.current = { id: builds.current, bundle: next, ready: false };
             setDeck(false);
             place.show({ html: built.html, id: builds.current });
           }
@@ -225,6 +236,7 @@ function InlinePreviewFrame({ path }: { path: string }) {
             again.current = 'build';
           } else {
             shown.current = null;
+            displayed.current = null;
             place.drop();
             setProblem(isStale(e) ? CHANGING : problemText(e));
           }
@@ -253,9 +265,26 @@ function InlinePreviewFrame({ path }: { path: string }) {
     if (fileEventNamesBundle(bundle.current, fileChange.path)) void refresh(false);
   }, [fileChange, live, refresh]);
 
-  const onContent = useCallback((message: ContentMessage) => {
-    if (message.type === 'ready') setDeck(message.kind === 'deck');
+  const onShown = useCallback((id: number) => {
+    shownId.current = id;
+    // A frame that was just given the document has not said `ready` for it.
+    if (displayed.current?.id === id) displayed.current.ready = false;
   }, []);
+
+  const onContent = useCallback((message: ContentMessage) => {
+    const current = displayed.current;
+    const isShown = current !== null && shownId.current === current.id;
+    if (message.type === 'ready') {
+      if (isShown) current.ready = true;
+      setDeck(message.kind === 'deck');
+    } else if (message.type === 'download') {
+      // Only for the bundle of the document in the frame, after it said `ready` (`downloadSource`).
+      if (!isShown || !current.ready) return;
+      downloadSource(path, current.bundle).catch((e: unknown) => {
+        if (alive.current) setProblem(problemText(e));
+      });
+    }
+  }, [path]);
 
   const onFail = useCallback((reason: string) => {
     place.drop();
@@ -290,7 +319,9 @@ function InlinePreviewFrame({ path }: { path: string }) {
           {doc && (
             // A deck takes no input: no click, no focus, so it stays on its first slide.
             <div className="absolute inset-0" inert={deck}>
-              <SandboxFrame key={frameKey} html={doc.html} id={doc.id} onContent={onContent} onFail={onFail} />
+              <SandboxFrame
+                key={frameKey} html={doc.html} id={doc.id} onContent={onContent} onFail={onFail} onShown={onShown}
+              />
             </div>
           )}
           {doc && deck && (

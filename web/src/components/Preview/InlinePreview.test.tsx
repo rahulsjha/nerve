@@ -10,7 +10,14 @@ interface FakeHost {
   disposed: boolean;
 }
 
-const { hosts } = vi.hoisted(() => ({ hosts: [] as FakeHost[] }));
+const { hosts, downloads } = vi.hoisted(() => ({
+  hosts: [] as FakeHost[],
+  downloads: [] as Array<{ name: string; type: string }>,
+}));
+
+vi.mock('../Chat/rich/export', () => ({
+  downloadBlob: (blob: Blob, name: string) => downloads.push({ name, type: blob.type }),
+}));
 
 vi.mock('./host', () => ({
   PreviewHost: class {
@@ -85,6 +92,7 @@ async function show(path = PATH) {
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   hosts.length = 0;
+  downloads.length = 0;
   resetWidgetSlots();
   entry = '<!doctype html><html><body><h1>Slide one</h1></body></html>';
   fingerprint = 'f1';
@@ -104,7 +112,7 @@ afterEach(() => {
 
 describe('which files have an inline preview', () => {
   it.each([
-    ['/ws/deck/index.html', true], ['/ws/page.HTML', true],
+    ['/ws/deck/index.html', true], ['/ws/page.HTML', true], ['/ws/notes.md', true], ['/ws/data.csv', true],
     ['/ws/logo.svg', false], ['/ws/photo.jpeg', false], ['/ws/app.js', false], ['', false],
   ])('%s: %s', (path, inline) => {
     expect(canPreviewInline(path)).toBe(inline);
@@ -271,5 +279,43 @@ describe('the card of a sent file', () => {
     expect(screen.getByRole('img', { name: 'chart.png' })).toBeInTheDocument();
     expect(screen.queryByRole('figure', { name: /^Preview of/ })).not.toBeInTheDocument();
     expect(getBundle()).not.toHaveBeenCalled();
+  });
+});
+
+describe('the download of a table or Markdown page', () => {
+  const PAGE = '<!doctype html><html><body><main id="nerve-kit-page"></main></body></html>';
+  const table = (): PreviewBundle => ({
+    path: 'reports/sales.csv', root: 'reports', root_path: '/ws/reports', kind: 'csv', entry: 'index.html',
+    files: [
+      { path: 'data.csv', size: 4, type: 'text/csv' },
+      { path: 'index.html', size: PAGE.length, type: 'text/html' },
+    ],
+    size: 0, fingerprint: 'f1', modified: Date.now(),
+  });
+
+  beforeEach(() => {
+    getFile().mockImplementation(async () => encoder.encode(PAGE).slice().buffer);
+  });
+
+  it('saves the source file of the bundle in the frame, after the page said ready', async () => {
+    getBundle().mockImplementation(async () => table());
+    await show('/ws/reports/sales.csv');
+    act(() => lastHost().options.onContent({ type: 'download' }));
+    await settle();
+    expect(downloads).toEqual([]);
+
+    act(() => lastHost().options.onContent({ type: 'ready', kind: 'table', canPrint: false }));
+    act(() => lastHost().options.onContent({ type: 'download' }));
+    await settle();
+    expect(getFile()).toHaveBeenLastCalledWith('/ws/reports/sales.csv', 'data.csv', 'f1');
+    expect(downloads).toEqual([{ name: 'sales.csv', type: 'text/csv' }]);
+  });
+
+  it('saves nothing for a bundle of another kind, whatever the page says', async () => {
+    await show();
+    act(() => lastHost().options.onContent({ type: 'ready', kind: 'table', canPrint: false }));
+    act(() => lastHost().options.onContent({ type: 'download' }));
+    await settle();
+    expect(downloads).toEqual([]);
   });
 });
