@@ -277,8 +277,11 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
 
   const onFail = useCallback((reason: string) => setFrameError(reason), []);
 
-  // No deck controls of the page before: the new page says what it is.
-  const onHandOver = useCallback(() => setContent(null), []);
+  // No deck controls and no failed download of the page before: the new page says what it is.
+  const onHandOver = useCallback(() => {
+    setContent(null);
+    setDownloadError(null);
+  }, []);
 
   const reload = () => {
     setFrameError(null);

@@ -337,7 +337,8 @@ bundle of another kind or for a page that sent no `ready`. It counts only
 the bundle that the document in the frame was built from, and only a
 `ready` that came after the frame got that document: a newer description
 does not count for the page that is still shown. A download that fails is
-one line under the header ("The download failed: ..."); the page stays.
+one line under the header ("The download failed: ..."); the page stays, and
+the line goes when the frame gets the next document.
 The frame cannot start a download itself. From the tab: `{type: "hello"}`, `{type: "slide", to: "next" | "prev" |
 "first" | "last" | <number>}` and `{type: "present", on}`. The tab takes a
 message only from its own frame, checks each value, and uses none as markup

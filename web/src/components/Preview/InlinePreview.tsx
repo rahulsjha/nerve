@@ -308,8 +308,11 @@ function InlinePreviewFrame({ path }: { path: string }) {
     }
   }, [path]);
 
-  // A page that is not a deck until it says so (the new page says what it is).
-  const onHandOver = useCallback(() => setDeck(false), []);
+  // A page that is not a deck until it says so, and no failed download of the page before.
+  const onHandOver = useCallback(() => {
+    setDeck(false);
+    setDownloadError(null);
+  }, []);
 
   const onFail = useCallback((reason: string) => {
     place.fail();
