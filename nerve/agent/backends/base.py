@@ -328,8 +328,8 @@ def runtime_only_catalog_tools(servers: Any) -> dict[str, list[str]]:
     """The tools of the MCP gateway's catalog servers in ``servers`` that the
     model is not offered, by server name, sorted.
 
-    The runtime calls these tools itself: the upload tools of the Nerve
-    Cloud server, which ``publish_artifact`` uses
+    The runtime calls these tools itself: the upload tools of the
+    ``nerve-artifacts`` server, which ``publish_artifact`` uses
     (:data:`nerve.artifacts.publish.RUNTIME_ONLY_TOOLS`). Each backend keeps
     them out of the tool list of the model in its own form. Every other tool
     of a server stays, also a tool that the runtime does not know.
