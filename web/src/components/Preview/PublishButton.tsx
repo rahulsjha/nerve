@@ -101,7 +101,7 @@ export function PublishButton({ path, disabled }: { path: string; disabled: bool
         )}
       >
         {done && published ? (
-          <div className="space-y-2 text-sm">
+          <div className="p-5 space-y-2 text-sm">
             <p>
               Published {published.title} as version {published.version}. Only the members of this agent can
               see it. A member can share it with everyone in the tenant in the viewer.
@@ -113,7 +113,7 @@ export function PublishButton({ path, disabled }: { path: string; disabled: bool
           </div>
         ) : (
           <form
-            className="space-y-3 text-sm"
+            className="p-5 space-y-3 text-sm"
             onSubmit={(event) => {
               event.preventDefault();
               void publish();
