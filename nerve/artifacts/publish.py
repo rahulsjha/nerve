@@ -3,8 +3,8 @@
 In external mode the platform serves artifacts: static bundles of files
 that the members of the agent see in a viewer, and that a person can share
 with everyone in the tenant there. The runtime sends a bundle through the
-Nerve Cloud MCP server of the MCP gateway (catalog server ``nerve-cloud``)
-in three calls that only the runtime makes:
+artifacts MCP server of the platform (catalog server ``nerve-artifacts`` of
+the MCP gateway) in three calls that only the runtime makes:
 
 1. ``begin_artifact_version`` with the title, the entry and each file with
    its size and SHA-256. The platform checks its limits and keeps a pending
@@ -77,17 +77,17 @@ from nerve.config import upload_origin
 
 logger = logging.getLogger(__name__)
 
-# --- The Nerve Cloud MCP server --------------------------------------------
+# --- The artifacts MCP server of the platform ------------------------------
 
 #: The catalog server of the MCP gateway that has the artifact tools.
-CLOUD_SERVER_ID = "nerve-cloud"
+ARTIFACTS_SERVER_ID = "nerve-artifacts"
 TOOL_BEGIN = "begin_artifact_version"
 TOOL_UPLOAD_LINKS = "get_artifact_upload_links"
 TOOL_COMPLETE = "complete_artifact_version"
 #: The tools of catalog servers that only the runtime calls. The backends
 #: keep them out of the tool list of the model, by server and tool name.
 RUNTIME_ONLY_TOOLS: dict[str, frozenset[str]] = {
-    CLOUD_SERVER_ID: frozenset({TOOL_BEGIN, TOOL_UPLOAD_LINKS, TOOL_COMPLETE}),
+    ARTIFACTS_SERVER_ID: frozenset({TOOL_BEGIN, TOOL_UPLOAD_LINKS, TOOL_COMPLETE}),
 }
 
 #: The runtime tool of the model.
@@ -115,7 +115,7 @@ CHUNK_BYTES = 1 * MIB
 CALL_TIMEOUT_SECONDS = 60.0
 COMPLETE_TIMEOUT_SECONDS = 150.0
 
-#: The refusal reasons of the Nerve Cloud MCP server, each as a sentence for
+#: The refusal reasons of the artifacts MCP server, each as a sentence for
 #: the model and for a person.
 REFUSAL_SENTENCES: dict[str, str] = {
     "artifacts_disabled": "Publishing artifacts is turned off on the platform.",
@@ -161,26 +161,26 @@ UPLOAD_ORIGINS_MISSING_SENTENCE = (
 SERVER_REFUSED = "server_refused"
 PLATFORM_BUSY = "platform_busy"
 SERVER_REFUSED_SENTENCE = (
-    "The MCP gateway did not let this agent use the Nerve Cloud tools: the policy of the tenant "
+    "The MCP gateway did not let this agent use the artifact tools: the policy of the tenant "
     "does not allow them, or the gateway has no working credential for them. An admin can check "
-    "the Nerve Cloud tools of the agent."
+    "the artifact tools of the agent."
 )
 INVALID_ANSWER_SENTENCE = "The platform answer was not valid. Nothing more was done; try again later."
-# The fixed texts of the Nerve Cloud MCP server for a tool error without a
+# The fixed texts of the artifacts MCP server for a tool error without a
 # reason, each with the code and the sentence that the runtime gives.
 FIXED_TEXTS: tuple[tuple[str, str, str], ...] = (
     ("The arguments are not valid.", PLATFORM_ERROR,
      "The platform did not take the arguments of the publish. Update Nerve or the platform."),
     ("The platform could not read this right now.", PLATFORM_UNAVAILABLE,
      "The platform could not finish the publish right now. Try again in a minute."),
-    ("This agent already has calls to Nerve Cloud in progress.", PLATFORM_BUSY,
+    ("This agent already has calls to the artifact tools in progress.", PLATFORM_BUSY,
      "The platform is busy with other calls of this agent. Try again in a few seconds."),
 )
 OTHER_ERROR_SENTENCE = "The platform answered the publish with an error. Try again later."
 
 SERVER_MISSING_SENTENCE = (
-    "Nerve Cloud tools are turned off for this agent, so it cannot publish artifacts. "
-    "An admin can turn them on for the agent."
+    "This agent has no artifact tools (the MCP server nerve-artifacts), so it cannot publish "
+    "artifacts. Publishing may be off on the platform, or an admin turned the tools off for the agent."
 )
 
 
@@ -323,11 +323,11 @@ def publish_active(config: Any) -> bool:
     return publish_settings(config).publish
 
 
-def cloud_server_url(servers: list[Any]) -> str | None:
-    """The address of the ``nerve-cloud`` server among the MCP servers of the
+def artifacts_server_url(servers: list[Any]) -> str | None:
+    """The address of the ``nerve-artifacts`` server among the MCP servers of the
     catalog, or None."""
     for server in servers:
-        if getattr(server, "name", "") == CLOUD_SERVER_ID and getattr(server, "url", None):
+        if getattr(server, "name", "") == ARTIFACTS_SERVER_ID and getattr(server, "url", None):
             return str(server.url)
     return None
 
@@ -811,13 +811,13 @@ async def publish_artifact(
     kit_dir: Path | None = None,
 ) -> Published:
     """The publish of the tool ``publish_artifact`` and of the Publish button:
-    find the ``nerve-cloud`` server in ``servers`` (the catalog of the
+    find the ``nerve-artifacts`` server in ``servers`` (the catalog of the
     engine), publish, and close the client. ``cause_id`` is the person for
     whom the work runs (the cause of the session, or the person of the
     button). Raises :class:`PublishError`."""
     if not upload_origins:
         raise PublishError(UPLOAD_ORIGINS_MISSING, UPLOAD_ORIGINS_MISSING_SENTENCE)
-    url = cloud_server_url(servers)
+    url = artifacts_server_url(servers)
     if url is None:
         raise PublishError(SERVER_MISSING, SERVER_MISSING_SENTENCE)
     server = (server_factory or _gateway_server)(url)

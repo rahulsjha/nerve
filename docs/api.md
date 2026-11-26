@@ -2227,7 +2227,7 @@ sends the newer one.
 Errors are `{"detail": {"code": "<code>", "message": "<sentence>"}}`. The
 `message` is a sentence for a person. 400 `invalid_arguments`; 404
 `not_found` (no artifact `artifact_id` of this agent); 409 `server_missing`
-(the catalog of the MCP gateway has no `nerve-cloud` server for this agent),
+(the catalog of the MCP gateway has no `nerve-artifacts` server for this agent),
 `server_refused` (the gateway did not let the agent use the server: the
 policy of the tenant, or no working credential) and
 `upload_origins_missing` (`artifacts.upload_origins` is empty); 502

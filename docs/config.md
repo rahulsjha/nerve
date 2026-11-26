@@ -2510,7 +2510,7 @@ environment variables for this request. One request takes at most 5 seconds.
   [Catalog changes in running sessions](#catalog-changes-in-running-sessions)).
 - A catalog server with the ID `nerve` is not used, because Nerve's own server
   has that name.
-- The model does not get the three upload tools of the server `nerve-cloud`
+- The model does not get the three upload tools of the server `nerve-artifacts`
   (`begin_artifact_version`, `get_artifact_upload_links`,
   `complete_artifact_version`): Nerve calls them itself (see
   [Publishing artifacts](#publishing-artifacts)).
@@ -2617,7 +2617,7 @@ artifacts:
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `artifacts.preview` | bool | `false` | Show the Preview tab (`GET /api/auth/me` then has `preview`), and serve the preview routes and the sandbox document that a preview runs in (`/mcp-app-sandbox.html`, the document of MCP App views and widgets). A preview gets the policy that allows no origin. This key does not turn on MCP App views or widgets: they keep `mcp_apps.enabled`, and stay off in external mode. |
-| `artifacts.publish` | bool | `false` | External mode only. Give the agent the tool `publish_artifact` and the Preview tab the **Publish** button: both publish a bundle to the platform as an artifact, through the server `nerve-cloud` of the MCP gateway's catalog (see [Publishing artifacts](#publishing-artifacts)). In local mode the key does nothing. |
+| `artifacts.publish` | bool | `false` | External mode only. Give the agent the tool `publish_artifact` and the Preview tab the **Publish** button: both publish a bundle to the platform as an artifact, through the server `nerve-artifacts` of the MCP gateway's catalog (see [Publishing artifacts](#publishing-artifacts)). In local mode the key does nothing. |
 | `artifacts.viewer_origin` | string | `""` | External mode only. The origin of the artifact viewer of the platform: `https://` or `http://`, a host and an optional port, nothing after it. The web chat shows a published artifact in a frame only when its viewer address has exactly this origin; else, and when the key is empty, as a link. A value that is not an origin is logged once and counts as empty. |
 | `artifacts.upload_origins` | list | `[]` | External mode only. The origins of the object store to which Nerve may send the bytes of a published file: `https://host[:port]` each, nothing after it (a list, or one text with commas). An `http://` entry is accepted only for a loopback host (`localhost`, a name below `.localhost`, a loopback IP address) of a local stack; any other `http://` entry, or an entry that is not an origin, stops the start. Required for publishing: while it is empty, `publish_artifact` and the Publish button refuse with a configuration error. |
 
@@ -2653,7 +2653,7 @@ who clicks (`POST /api/artifacts/publish`). Publishing also needs
 A path has the bundle of the
 [Preview](web-ui.md#preview) tab.
 
-Nerve sends the bundle through the server `nerve-cloud` of the MCP gateway's
+Nerve sends the bundle through the server `nerve-artifacts` of the MCP gateway's
 catalog (see [MCP servers in external mode](#mcp-servers-in-external-mode)):
 
 1. It describes the bundle and reads each file once for its size and SHA-256.
@@ -2681,8 +2681,9 @@ catalog (see [MCP servers in external mode](#mcp-servers-in-external-mode)):
 
 The model does not get the three tools of these steps: Nerve keeps them out
 of its tool list (Claude: `--disallowedTools`; Codex and its workers:
-`mcp_servers.nerve-cloud.disabled_tools`). The other tools of `nerve-cloud`,
-such as `list_artifacts` and `unpublish_artifact`, stay tools of the model.
+`mcp_servers.nerve-artifacts.disabled_tools`). The other tools of
+`nerve-artifacts`, `list_artifacts` and `unpublish_artifact`, stay tools of
+the model.
 
 The tool result has the viewer address, the version and who can see it: the
 members of the agent, until a member shares the version in the viewer. It has
@@ -2703,16 +2704,17 @@ result says "The files changed while they were published. This version has
 the earlier state.", and the next publish sends the newer state.
 
 The model does not get the upload tools also when `codex.extra_config` sets
-`mcp_servers.nerve-cloud.disabled_tools`: Nerve merges the names of that
+`mcp_servers.nerve-artifacts.disabled_tools`: Nerve merges the names of that
 list into its own entry, which comes after every other override. This keeps
 upload links out of the transcript in ordinary use. It is not a barrier
 against code on the machine of the agent, which can call the tools of the
 MCP gateway itself. Each refusal reason of the platform is a sentence in
 the result, for example "Agents with restricted internet access cannot
 publish artifacts." for an agent with restricted egress. Without a
-`nerve-cloud` server in the catalog, the result says that Nerve Cloud tools
-are turned off for the agent; when the gateway refuses the call by its
-policy (JSON-RPC `-32001`), the result says that the policy of the tenant
+`nerve-artifacts` server in the catalog, the result says that the agent has
+no artifact tools (the server `nerve-cloud` does not publish); when the
+gateway refuses the call by its policy (JSON-RPC `-32001`), the result says
+that the policy of the tenant
 does not allow the tools, or that the gateway has no working credential for
 them. A failure of the platform and a busy agent are said as such, not as
 refusals. Nerve checks the fields of each answer before it uses them (UUIDs,

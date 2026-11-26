@@ -1049,7 +1049,7 @@ class ClaudeBackend:
 
     def _runtime_only_tools(self) -> list[str]:
         """The CLI names (``mcp__<server>__<tool>``) of the catalog tools that
-        only the runtime calls, such as the upload tools of the Nerve Cloud
+        only the runtime calls, such as the upload tools of the artifacts
         server (:func:`runtime_only_catalog_tools`). External mode only: the
         catalog exists only there."""
         if not self._deps.managed_mcp:

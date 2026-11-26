@@ -703,7 +703,7 @@ class CodexBackend:
                         f'mcp_servers.{srv.name}.default_tools_approval_mode="approve"'
                     )
                     # The tools that only the runtime calls (the upload tools
-                    # of the Nerve Cloud server) are not offered to the model.
+                    # of the artifacts server) are not offered to the model.
                     # Their entry goes last (see below).
                     hidden = runtime_only_catalog_tools([srv]).get(srv.name)
                     if hidden:

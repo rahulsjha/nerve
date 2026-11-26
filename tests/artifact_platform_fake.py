@@ -1,6 +1,6 @@
 """A fake of the platform side of an artifact publish, for the tests.
 
-``FakePlatform`` answers JSON-RPC tool calls as the Nerve Cloud MCP server
+``FakePlatform`` answers JSON-RPC tool calls as the artifacts MCP server
 does through the MCP gateway (the wire shapes of its tools), and
 ``FakeStore`` checks each upload as the object store checks an upload link:
 the signed ``Content-Length`` (not for an empty file), the
@@ -24,7 +24,7 @@ from urllib.parse import quote
 import httpx
 
 GATEWAY_URL = "http://192.0.2.1:3130"
-CLOUD_URL = f"{GATEWAY_URL}/s/nerve-cloud/mcp"
+ARTIFACTS_URL = f"{GATEWAY_URL}/s/nerve-artifacts/mcp"
 STORE = "https://store.example.test"
 VIEWER = "https://artifacts.example.test"
 TENANT = "0b9d6c1e-5c3f-4e43-9f0a-1d2c3b4a5f60"

@@ -3833,7 +3833,7 @@ class ArtifactsConfig:
 
     With ``publish`` on, in external mode only, the agent has the tool
     ``publish_artifact`` and the Preview tab has a Publish button: both send
-    a bundle to the platform through the Nerve Cloud MCP server
+    a bundle to the platform through the artifacts MCP server
     (``nerve/artifacts/publish.py``). ``viewer_origin`` is the scheme and
     host of the viewer of the platform: the web chat shows a published
     artifact in a frame only when its address has exactly this origin.
