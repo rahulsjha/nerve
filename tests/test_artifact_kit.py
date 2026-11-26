@@ -476,3 +476,40 @@ class TestRoutes:
             "/api/preview/file", params={"path": "cost.csv", "fingerprint": body["fingerprint"], "file": "nerve-kit/deck.js"},
         )
         assert (r.status_code, r.json()["detail"]["code"]) == (404, "not_in_bundle")
+
+
+def test_a_cache_put_cannot_remove_the_key_of_a_get_in_another_thread():
+    """The preview routes describe bundles in worker threads. A get that read
+    its key must move it before a put of another thread can remove it: the
+    get here waits between its read and its move while the put runs."""
+    import threading
+    import time
+    from collections import OrderedDict
+
+    in_move = threading.Event()
+
+    class SlowMove(OrderedDict):
+        def move_to_end(self, key, last=True):
+            if threading.current_thread().name == "reader":
+                in_move.set()
+                time.sleep(0.2)
+            super().move_to_end(key, last)
+
+    recent = bundle_module._Recent(1)
+    recent._values = SlowMove()
+    recent.put(("a",), 1)
+    errors: list[BaseException] = []
+
+    def read() -> None:
+        try:
+            recent.get(("a",))
+        except BaseException as e:  # noqa: BLE001 - the test reports any failure
+            errors.append(e)
+
+    reader = threading.Thread(target=read, name="reader")
+    reader.start()
+    assert in_move.wait(2)
+    recent.put(("b",), 2)  # size 1: this put removes ("a",)
+    reader.join(5)
+    assert errors == []
+    assert recent.get(("b",)) == 2
