@@ -329,7 +329,9 @@ function InlinePreviewFrame({ path }: { path: string }) {
     const current = displayed.current;
     const isShown = current !== null && shownId.current === current.id;
     if (message.type === 'ready') {
-      if (isShown) current.ready = true;
+      // Only the page of the document in the frame says what it is.
+      if (!isShown) return;
+      current.ready = true;
       setDeck(message.kind === 'deck');
       // A deck shows its first slide: it takes no input, so the person cannot move it back.
       if (message.kind === 'deck' && message.slide !== 1) {
