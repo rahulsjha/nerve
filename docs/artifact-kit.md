@@ -101,7 +101,9 @@ it, and no text of the file becomes markup of the page.
   ("500 of 9,999 rows shown"). The search and the sort work on all rows.
 - The download button of both pages asks the page around the frame for the
   file (`source.md` or `data.csv`): a frame of the kit cannot start a
-  download itself. The download is the whole file. The page around the
+  download itself. On the Markdown page the button floats at the top right
+  of the frame, over the text. It shows while the pointer is over the page
+  or the button has the keyboard, and always on a touch screen. The download is the whole file. The page around the
   frame decides by the kind of the bundle (a Markdown or a CSV bundle),
   never by the kind that the page states.
 - Limits: the file is UTF-8 text of at most 5 MiB; a CSV file has at most

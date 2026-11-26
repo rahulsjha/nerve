@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { textIsAddress } from './links';
 import { MarkdownPage } from './markdown';
 import { MAX_SOURCE_BYTES } from './source';
+import css from './kit.css?raw';
 
 afterEach(() => {
   document.body.innerHTML = '';
@@ -77,5 +78,20 @@ describe('the Markdown page', () => {
     await userEvent.click(button);
     expect(post).toHaveBeenCalledWith({ channel: 'nerve-artifact', v: 1, type: 'download' }, '*');
     expect(document.querySelector('a[download]')).toBeNull();
+  });
+
+  it('floats the download button over the page, shown on hover, on focus and on a touch screen', () => {
+    show('# Report');
+    const button = screen.getByRole('button', { name: 'Download' });
+    expect(button).toHaveClass('nk-md-download');
+    // No row of its own above the text.
+    expect(button.closest('.nk-toolbar')).toBeNull();
+    expect(button.nextElementSibling).toHaveClass('nk-md');
+    const rule = /\.nk-md-download \{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(rule).toMatch(/position: fixed;/);
+    expect(rule).toMatch(/opacity: 0;/);
+    expect(css).toContain(':root:hover .nk-md-download, .nk-md-download:focus-visible { opacity: 1; }');
+    expect(css).toContain('@media (hover: none) { .nk-md-download { opacity: 1; } }');
+    expect(css).toMatch(/@media print \{[^@]*\.nk-md-download[^}]*display: none;/);
   });
 });

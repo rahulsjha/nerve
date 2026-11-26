@@ -118,7 +118,21 @@ th[aria-sort="descending"] .nk-sort-mark::after { content: " \2193"; opacity: 1;
 
 /* The Markdown page: the rules of the chat's Markdown, on a page. */
 .nk-md-page { max-width: 820px; margin: 0 auto; }
-.nk-md-toolbar { justify-content: flex-end; padding: 0 0 8px; }
+/* The download button floats at the top right of the frame, over the page.
+   It shows while the pointer is over the page or the button has the
+   keyboard, and always on a screen whose pointer cannot hover (touch). */
+.nk-md-download {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  z-index: 1;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+:root:hover .nk-md-download, .nk-md-download:focus-visible { opacity: 1; }
+@media (hover: none) { .nk-md-download { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .nk-md-download { transition: none; } }
 .nk-md {
   background: var(--nk-surface);
   border: 1px solid var(--nk-border-subtle);
@@ -179,7 +193,7 @@ th[aria-sort="descending"] .nk-sort-mark::after { content: " \2193"; opacity: 1;
 @media print {
   :root { color-scheme: light; }
   body { background: none; padding: 0; color: #000; }
-  .nk-toolbar .nk-button, .nk-md-toolbar, .nk-more { display: none; }
+  .nk-toolbar .nk-button, .nk-md-download, .nk-more { display: none; }
   .nk-md, .nk-table { border: none; padding: 0; }
   .nk-md pre { white-space: pre-wrap; }
 }
