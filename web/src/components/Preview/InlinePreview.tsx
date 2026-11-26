@@ -25,7 +25,8 @@ import { isStale, MAX_RESTARTS, problemText } from './problems';
  * - Every other page (an HTML page, a folder, the table page of a CSV file,
  *   the page of a Markdown file) is INLINE_HEIGHT high and works in place.
  *   The download button of a table or Markdown page saves its source file,
- *   as in the tab (`downloadSource`).
+ *   as in the tab (`downloadSource`); a failed download is one line under
+ *   the frame, and the page stays.
  * - The frame takes one of the places of the widgets
  *   (`Chat/widgets/budget.ts`), so the chat runs at most MAX_LIVE_WIDGETS
  *   frames in all. The preview is built when the card comes near the screen,
@@ -189,6 +190,8 @@ function InlinePreviewFrame({ path }: { path: string }) {
   const [frameError, setFrameError] = useState<string | null>(null);
   const [frameKey, setFrameKey] = useState(0);
   const [deck, setDeck] = useState(false);
+  /** A download that failed: one line under the frame, and the page stays. */
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   const alive = useRef(true);
   const running = useRef(false);
@@ -296,8 +299,9 @@ function InlinePreviewFrame({ path }: { path: string }) {
     } else if (message.type === 'download') {
       // Only for the bundle of the document in the frame, after it said `ready` (`downloadSource`).
       if (!isShown || !current.ready) return;
+      setDownloadError(null);
       downloadSource(path, current.bundle).catch((e: unknown) => {
-        if (alive.current) setProblem(problemText(e, ''));
+        if (alive.current) setDownloadError(`The download failed: ${problemText(e, '')}`);
       });
     }
   }, [path]);
@@ -309,6 +313,7 @@ function InlinePreviewFrame({ path }: { path: string }) {
 
   const tryAgain = () => {
     setProblem(null);
+    setDownloadError(null);
     setFrameError(null);
     setFrameKey(k => k + 1);
     place.sync(true, true);
@@ -367,6 +372,9 @@ function InlinePreviewFrame({ path }: { path: string }) {
             </div>
           )}
         </figure>
+      )}
+      {note === null && downloadError !== null && (
+        <p role="status" className="mt-1 mb-0 text-xs text-error">{downloadError}</p>
       )}
     </div>
   );

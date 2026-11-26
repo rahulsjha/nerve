@@ -407,6 +407,24 @@ describe('the download of a table or Markdown page', () => {
     expect(downloads).toEqual([{ name: 'sales.csv', type: 'text/csv' }]);
   });
 
+  it('keeps the page when the download fails, with one line under it', async () => {
+    getBundle().mockImplementation(async () => table());
+    await show('/ws/reports/sales.csv');
+    getFile().mockImplementation(async (_path: string, file: string) => {
+      if (file === 'data.csv') {
+        throw new ApiError(409, JSON.stringify({ detail: { code: 'stale_description', message: 'The files changed.' } }));
+      }
+      return encoder.encode(PAGE).slice().buffer;
+    });
+    act(() => lastHost().options.onContent({ type: 'ready', kind: 'table', canPrint: false }));
+    act(() => lastHost().options.onContent({ type: 'download' }));
+    await settle();
+    expect(downloads).toEqual([]);
+    expect(screen.getByRole('status')).toHaveTextContent('The download failed: The files changed.');
+    expect(screen.getByRole('figure', { name: 'Preview of sales.csv' })).toBeInTheDocument();
+    expect(lastHost().disposed).toBe(false);
+  });
+
   it('saves nothing for a bundle of another kind, whatever the page says', async () => {
     await show();
     act(() => lastHost().options.onContent({ type: 'ready', kind: 'table', canPrint: false }));

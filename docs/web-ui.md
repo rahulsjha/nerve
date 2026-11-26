@@ -221,7 +221,8 @@ and that has a preview, the chat shows the preview itself, in the sandbox
 frame of the tab. An image shows as an image, as before. A page (an HTML
 file, a folder, the table of a CSV file, the page of a Markdown file) is 360
 pixels high and works in place; the download button of a table or Markdown
-page saves the file, as in the tab. A page that says it is a deck shows its
+page saves the file, as in the tab (a failed download is one line under the
+frame). A page that says it is a deck shows its
 first slide at 16 by 9 and takes no input: a click opens the Preview tab,
 which has the slide controls and Present. The frame is made
 when the card comes near the screen, and made again when a file event names
@@ -335,7 +336,9 @@ decides, never the kind that the page states: the tab does nothing for a
 bundle of another kind or for a page that sent no `ready`. It counts only
 the bundle that the document in the frame was built from, and only a
 `ready` that came after the frame got that document: a newer description
-does not count for the page that is still shown. The frame cannot start a download itself. From the tab: `{type: "hello"}`, `{type: "slide", to: "next" | "prev" |
+does not count for the page that is still shown. A download that fails is
+one line under the header ("The download failed: ..."); the page stays.
+The frame cannot start a download itself. From the tab: `{type: "hello"}`, `{type: "slide", to: "next" | "prev" |
 "first" | "last" | <number>}` and `{type: "present", on}`. The tab takes a
 message only from its own frame, checks each value, and uses none as markup
 or as an address. A page that sends no `ready` is a plain page.

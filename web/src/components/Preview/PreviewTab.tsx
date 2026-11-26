@@ -106,6 +106,8 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
   const [content, setContent] = useState<ContentState | null>(null);
   const [presenting, setPresenting] = useState(false);
   const [presentError, setPresentError] = useState<string | null>(null);
+  /** A download that failed: one line, and the page stays. */
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   const hostRef = useRef<PreviewHost | null>(null);
   /** The document of the frame, the bundle it was built from, and whether it said `ready`. */
@@ -243,10 +245,11 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
     // was given to the frame and said `ready`; never for a newer description.
     const shown = displayed.current;
     if (!shown || !shown.ready || shownId.current !== shown.id) return;
+    setDownloadError(null);
     try {
       await downloadSource(path, shown.bundle);
     } catch (e) {
-      if (alive.current) setProblem(problemText(e));
+      if (alive.current) setDownloadError(`The download failed: ${problemText(e, '')}`);
     }
   }, [path]);
 
@@ -273,6 +276,7 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
 
   const reload = () => {
     setFrameError(null);
+    setDownloadError(null);
     setFrameKey(k => k + 1);
     void refresh(true);
   };
@@ -372,6 +376,11 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
         </div>
       </div>
 
+      {downloadError && (
+        <p role="status" className="px-3 py-1 text-xs text-error border-b border-border-subtle bg-bg shrink-0">
+          {downloadError}
+        </p>
+      )}
       {presentError && (
         <p role="status" className="px-3 py-1 text-xs text-error border-b border-border-subtle bg-bg shrink-0">
           {presentError}
