@@ -792,7 +792,8 @@ class TestTheRoute:
             r = client.post("/api/artifacts/publish", json={"path": "deck", "title": "Q3 review"})
         assert r.status_code == 200, r.text
         body = r.json()
-        assert set(body) == {"artifact_id", "version", "viewer_url", "expires_at", "title"}
+        assert set(body) == {"artifact_id", "version", "viewer_url", "expires_at", "title", "changed_after"}
+        assert body["changed_after"] is False
         assert body["viewer_url"].startswith(f"{VIEWER}/t/{TENANT}/a/")
         assert called.call_args.kwargs["cause_id"] == PERSON
         assert rig.platform.args("begin_artifact_version")[0]["on_behalf_of"] == PERSON
@@ -857,3 +858,204 @@ class TestTheViewerOfTheWebUi:
 
     def test_absent_in_external_mode_without_the_settings(self, monkeypatch):
         assert "artifacts" not in self._me(monkeypatch, "external", {})
+
+
+# --------------------------------------------------------------------------- #
+#  Configuration that collides with the hidden tools                          #
+# --------------------------------------------------------------------------- #
+
+
+def _last(overrides: list[str], key: str) -> str | None:
+    """The last override of ``key``: the one that applies."""
+    found = [o for o in overrides if o.split("=", 1)[0].replace('"', "") == key]
+    return found[-1] if found else None
+
+
+class TestCollisions:
+    """The three upload tools stay hidden whatever else the configuration says."""
+
+    KEY = f"mcp_servers.{CLOUD_SERVER_ID}.disabled_tools"
+
+    async def _codex(self, tmp_path, db, extra_config: dict):
+        from nerve.agent.backends.codex.backend import CodexClient
+        from nerve.agent.backends.codex.worker_wrapper import _inject_config_overrides
+        from tests.test_external_mode_mcp import _engine, _spec
+        from tests.test_mcp_gateway import FakeGateway, _document
+
+        engine = _engine(tmp_path, db, FakeGateway(_document("docs", CLOUD_SERVER_ID)))
+        await engine._refresh_mcp_catalog()
+        codex = engine._backends["codex"]
+        codex.codex.extra_config = extra_config
+        spec = _spec(engine.config)
+        overrides = codex.build_config_overrides(spec)
+        codex.codex.ultracode.enabled = True
+        with patch("nerve.agent.backends.codex.backend.materialize_worker_wrapper", return_value=tmp_path / "w"):
+            client = CodexClient(codex, spec)
+        child = json.loads(client._transport._env["NERVE_CODEX_CHILD_CONFIG"])
+        # What a worker runs: Nerve's entries right after the command.
+        argv = _inject_config_overrides(["exec", "--json", "task"], child)
+        worker = [argv[i + 1] for i, part in enumerate(argv) if part == "--config"]
+        await engine.shutdown()
+        return overrides, worker
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("key", [KEY, f'mcp_servers."{CLOUD_SERVER_ID}".disabled_tools'])
+    async def test_an_empty_list_of_extra_config_does_not_win(self, tmp_path, db, external, key):
+        overrides, worker = await self._codex(tmp_path, db, {key: [], "model_verbosity": "low"})
+        expected = f"{self.KEY}={json.dumps(sorted(UPLOAD_TOOLS))}"
+        for applied in (overrides, worker):
+            assert _last(applied, self.KEY) == expected
+            assert applied.index(expected) == max(
+                i for i, o in enumerate(applied) if o.startswith(f"mcp_servers.{CLOUD_SERVER_ID}.")
+                or o.startswith(f'mcp_servers."{CLOUD_SERVER_ID}".')
+            )
+        assert 'model_verbosity="low"' in overrides
+
+    @pytest.mark.asyncio
+    async def test_tools_that_an_operator_disables_are_merged(self, tmp_path, db, external):
+        overrides, worker = await self._codex(tmp_path, db, {self.KEY: ["list_artifacts"]})
+        expected = f"{self.KEY}={json.dumps(sorted([*UPLOAD_TOOLS, 'list_artifacts']))}"
+        assert _last(overrides, self.KEY) == expected
+        assert _last(worker, self.KEY) == expected
+
+    @pytest.mark.asyncio
+    async def test_a_value_that_is_not_a_list_is_not_used(self, tmp_path, db, external, caplog):
+        overrides, _ = await self._codex(tmp_path, db, {self.KEY: "begin_artifact_version"})
+        assert _last(overrides, self.KEY) == f"{self.KEY}={json.dumps(sorted(UPLOAD_TOOLS))}"
+        assert f"codex.extra_config {self.KEY} is not a list" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_other_servers_are_as_the_operator_says(self, tmp_path, db, external):
+        overrides, _ = await self._codex(tmp_path, db, {"mcp_servers.docs.disabled_tools": []})
+        assert "mcp_servers.docs.disabled_tools=[]" in overrides
+
+    @pytest.mark.asyncio
+    async def test_claude_reads_no_setting_that_could_allow_them(self, tmp_path, db, external):
+        """Claude gets them as deny rules. Nothing of the configuration gives
+        the CLI an allow rule or a settings file (no setting sources, no
+        allowed tools, no plugins in external mode), and a deny rule wins over
+        an allow rule in the CLI all the same; sub-agents get the same rules."""
+        from tests.test_external_mode_mcp import _claude_options, _engine
+        from tests.test_mcp_gateway import FakeGateway, _document
+
+        engine = _engine(tmp_path, db, FakeGateway(_document("docs", CLOUD_SERVER_ID)))
+        engine.config.agent.agent_teams = True
+        await engine._refresh_mcp_catalog()
+        options = _claude_options(engine)
+        await engine.shutdown()
+        assert {f"mcp__{CLOUD_SERVER_ID}__{tool}" for tool in UPLOAD_TOOLS} <= set(options.disallowed_tools)
+        assert options.allowed_tools == []
+        assert options.setting_sources == []
+        assert options.plugins == []
+        assert not any("allowedTools" in str(k) or "settings" == str(k) for k in options.extra_args)
+
+
+# --------------------------------------------------------------------------- #
+#  The settings are decided at start                                           #
+# --------------------------------------------------------------------------- #
+
+
+class TestPinnedAtStart:
+    """A reload that flips ``artifacts.publish`` changes nothing until a restart."""
+
+    def _reload(self, monkeypatch, publish: bool) -> NerveConfig:
+        import nerve.config as cfgmod
+
+        config = NerveConfig.from_dict({"artifacts": {"publish": publish, "viewer_origin": VIEWER if publish else ""}})
+        monkeypatch.setattr(cfgmod, "_config", config, raising=False)
+        return config
+
+    def test_on_at_start_stays_on(self, rig, monkeypatch, external):
+        rig.deck()
+        client = TestTheRoute()._client(rig, monkeypatch, publish=True)
+        publish_mod.pin_publish_settings(NerveConfig.from_dict({"artifacts": {"publish": True, "viewer_origin": VIEWER}}))
+        later = self._reload(monkeypatch, publish=False)
+        assert PUBLISH_TOOL not in config_excluded_tools(later)
+        assert client.post("/api/artifacts/publish", json={"path": "deck", "title": "T"}).status_code == 200
+        body = TestTheViewerOfTheWebUi()._me(monkeypatch, "external", {})
+        assert body["artifacts"] == {"publish": True, "viewer_origin": VIEWER}
+
+    def test_off_at_start_stays_off(self, rig, monkeypatch, external):
+        rig.deck()
+        publish_mod.pin_publish_settings(NerveConfig.from_dict({}))
+        client = TestTheRoute()._client(rig, monkeypatch, publish=True)
+        later = self._reload(monkeypatch, publish=True)
+        assert PUBLISH_TOOL in config_excluded_tools(later)
+        assert client.post("/api/artifacts/publish", json={"path": "deck", "title": "T"}).status_code in (404, 405)
+        assert "artifacts" not in TestTheViewerOfTheWebUi()._me(
+            monkeypatch, "external", {"publish": True, "viewer_origin": VIEWER},
+        )
+
+    def test_the_gateway_pins_them_when_it_builds_the_app(self, monkeypatch, external):
+        import nerve.config as cfgmod
+        import nerve.gateway.server as server_mod
+
+        monkeypatch.setattr(cfgmod, "_config", NerveConfig.from_dict({"artifacts": {"publish": True}}), raising=False)
+        server_mod.create_app()
+        self._reload(monkeypatch, publish=False)
+        assert publish_mod.publish_settings(cfgmod._config).publish is True
+
+
+# --------------------------------------------------------------------------- #
+#  A file that changes during the upload                                       #
+# --------------------------------------------------------------------------- #
+
+
+class TestChangesDuringTheUpload:
+    """The version is the bytes that were hashed: the link signs their size
+    and checksum. A change after the bytes were read is a newer state."""
+
+    def _after_open(self, monkeypatch, name: str, change) -> None:
+        opened = publish_mod.open_bundle_file
+
+        def open_then_change(bundle, path):
+            handle = opened(bundle, path)
+            if path == name:
+                change(bundle.root_path / path)
+            return handle
+
+        monkeypatch.setattr(publish_mod, "open_bundle_file", open_then_change)
+
+    @pytest.mark.asyncio
+    async def test_bytes_appended_after_the_read_started_are_not_in_the_version(self, rig, monkeypatch):
+        files = rig.deck()
+        calls = []
+
+        def append(target):
+            # Only at the upload (the second open), not at the hash.
+            calls.append(target)
+            if len(calls) == 2:
+                with open(target, "ab") as handle:
+                    handle.write(b"// appended later")
+
+        self._after_open(monkeypatch, "app.js", append)
+        published = await rig.publish()
+        assert rig.object("app.js") == files["deck/app.js"]
+        assert published.changed_after is True
+        assert result_text(published).endswith(publish_mod.CHANGED_AFTER_SENTENCE)
+
+    @pytest.mark.asyncio
+    async def test_bytes_changed_before_they_are_read_fail_the_upload(self, rig, monkeypatch):
+        files = rig.deck()
+        calls = []
+
+        def overwrite(target):
+            calls.append(target)
+            if len(calls) == 2:
+                # The same file (same inode), other bytes of the same size.
+                with open(target, "r+b") as handle:
+                    handle.write(b"X" * len(files["deck/app.js"]))
+
+        self._after_open(monkeypatch, "app.js", overwrite)
+        with pytest.raises(PublishError) as raised:
+            await rig.publish()
+        assert raised.value.code == "upload_failed"
+        assert "'app.js'" in raised.value.message and "HTTP 400" in raised.value.message
+        assert "complete_artifact_version" not in rig.platform.names()
+
+    @pytest.mark.asyncio
+    async def test_no_sentence_when_nothing_changed(self, rig):
+        rig.deck()
+        published = await rig.publish()
+        assert published.changed_after is False
+        assert publish_mod.CHANGED_AFTER_SENTENCE not in result_text(published)

@@ -47,7 +47,7 @@ describe('the Publish button of the Preview tab', () => {
 
   it('publishes the path with the title, then the next publish is a new version', async () => {
     on();
-    publishArtifact.mockResolvedValueOnce(PUBLISHED).mockResolvedValueOnce({ ...PUBLISHED, version: 2 });
+    publishArtifact.mockResolvedValueOnce(PUBLISHED).mockResolvedValueOnce({ ...PUBLISHED, version: 2, changed_after: true });
     render(<PublishButton path="decks/q3/index.html" disabled={false} />);
     await userEvent.click(screen.getByRole('button', { name: 'Publish' }));
     const dialog = screen.getByRole('dialog');
@@ -58,6 +58,7 @@ describe('the Publish button of the Preview tab', () => {
     await userEvent.click(screen.getAllByRole('button', { name: 'Publish' }).at(-1)!);
     expect(publishArtifact).toHaveBeenLastCalledWith('decks/q3/index.html', 'Q3 review', undefined);
     expect(dialog).toHaveTextContent('as version 1');
+    expect(dialog).not.toHaveTextContent('earlier state');
     expect(screen.getByRole('link', { name: /Open/ })).toHaveAttribute('href', PUBLISHED.viewer_url);
     await userEvent.click(screen.getByRole('button', { name: 'Close' }));
 
@@ -65,6 +66,7 @@ describe('the Publish button of the Preview tab', () => {
     expect(screen.getByRole('dialog')).toHaveTextContent('a new version of q3');
     await userEvent.click(screen.getAllByRole('button', { name: 'Publish' }).at(-1)!);
     expect(publishArtifact).toHaveBeenLastCalledWith('decks/q3/index.html', 'Q3 review', PUBLISHED.artifact_id);
+    expect(await screen.findByText(/This version has the earlier state/)).toBeInTheDocument();
   });
 
   it('says the sentence of a refusal', async () => {

@@ -375,13 +375,14 @@ async def who_am_i(actor: Actor = Depends(require_auth)):
         from nerve.gateway.routes.preview import PREVIEW_MAX_BYTES
 
         body["preview"] = ViewerPreview(max_bytes=PREVIEW_MAX_BYTES).model_dump()
-    if is_external_mode():
-        from nerve.artifacts.publish import publish_active
+    from nerve.artifacts.publish import publish_settings
 
-        config = get_config()
-        publish, origin = publish_active(config), config.artifacts.viewer_origin or None
-        # As it is without the settings: no ``artifacts`` member.
-        if publish or origin:
-            body["artifacts"] = ViewerArtifacts(publish=publish, viewer_origin=origin).model_dump()
+    # The settings pinned at start; external mode only. As it is without
+    # them: no ``artifacts`` member.
+    artifacts = publish_settings(get_config())
+    if artifacts.publish or artifacts.viewer_origin:
+        body["artifacts"] = ViewerArtifacts(
+            publish=artifacts.publish, viewer_origin=artifacts.viewer_origin or None,
+        ).model_dump()
     # As it is, so that the answer has no ``preview`` member while it is off.
     return JSONResponse(body)

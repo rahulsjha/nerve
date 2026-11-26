@@ -135,6 +135,8 @@ PLATFORM_ERROR = "platform_error"
 UPLOAD_FAILED = "upload_failed"
 INVALID_ARGUMENTS = "invalid_arguments"
 
+CHANGED_AFTER_SENTENCE = "The files changed while they were published. This version has the earlier state."
+
 SERVER_MISSING_SENTENCE = (
     "Nerve Cloud tools are turned off for this agent, so it cannot publish artifacts. "
     "An admin can turn them on for the agent."
@@ -160,6 +162,8 @@ class Published:
     viewer_url: str
     expires_at: str
     title: str
+    # A file of the bundle changed after the publish read it.
+    changed_after: bool = False
 
 
 class ToolCaller(Protocol):
@@ -192,12 +196,54 @@ if not any(isinstance(f, _HideUploadRequests) for f in _HTTPX_LOGGER.filters):
 # --- When and where it exists ----------------------------------------------
 
 
-def publish_active(config: Any) -> bool:
-    """Whether the tool and the Publish button exist: external mode, with
-    ``artifacts.publish`` on."""
+@dataclass(frozen=True)
+class PublishSettings:
+    """``artifacts.publish`` and ``artifacts.viewer_origin`` as they apply:
+    both only in external mode."""
+
+    publish: bool
+    viewer_origin: str
+
+
+# The settings that the gateway pinned at its start (:func:`pin_publish_settings`).
+_pinned: PublishSettings | None = None
+
+
+def _settings_of(config: Any) -> PublishSettings:
     from nerve.gateway.auth import is_external_mode
 
-    return bool(config.artifacts.publish) and is_external_mode()
+    if not is_external_mode():
+        return PublishSettings(publish=False, viewer_origin="")
+    return PublishSettings(publish=bool(config.artifacts.publish), viewer_origin=config.artifacts.viewer_origin or "")
+
+
+def pin_publish_settings(config: Any) -> PublishSettings:
+    """Decide the settings one time, when the gateway starts. The section
+    needs a restart: after this, a reload of the configuration changes
+    neither the route of the Publish button, nor ``GET /api/auth/me``, nor
+    the tool list of the model."""
+    global _pinned
+    if _pinned is None:
+        _pinned = _settings_of(config)
+    return _pinned
+
+
+def unpin_publish_settings() -> None:
+    """Forget the pinned settings (tests)."""
+    global _pinned
+    _pinned = None
+
+
+def publish_settings(config: Any) -> PublishSettings:
+    """The pinned settings, or those of ``config`` before the gateway pinned
+    them (a process without a gateway, tests)."""
+    return _pinned if _pinned is not None else _settings_of(config)
+
+
+def publish_active(config: Any) -> bool:
+    """Whether the tool and the Publish button exist: external mode, with
+    ``artifacts.publish`` on (pinned at the start of the gateway)."""
+    return publish_settings(config).publish
 
 
 def cloud_server_url(servers: list[Any]) -> str | None:
@@ -569,6 +615,15 @@ async def publish_bundle(
         if own_client:
             await client.aclose()
 
+    # The version is the bytes that were hashed: the links sign their size
+    # and checksum. A file that changed after its read is a newer state,
+    # which the next publish sends; the result says so.
+    try:
+        later = await asyncio.to_thread(describe_bundle, workspace, path, kit_dir=kit_dir)
+        changed_after = later.fingerprint != bundle.fingerprint
+    except BundleError:
+        changed_after = True
+
     done = await _call(server, TOOL_COMPLETE, {"version_id": version_id}, COMPLETE_TIMEOUT_SECONDS)
     return Published(
         artifact_id=_string(done, "artifact_id", TOOL_COMPLETE),
@@ -576,6 +631,7 @@ async def publish_bundle(
         viewer_url=_http_url(_string(done, "viewer_url", TOOL_COMPLETE), TOOL_COMPLETE),
         expires_at=str(done.get("expires_at") or ""),
         title=title,
+        changed_after=changed_after,
     )
 
 
@@ -631,4 +687,5 @@ def result_text(published: Published) -> str:
         "with everyone in the tenant with the Share button of the viewer.\n"
         f"Artifact ID: {published.artifact_id} (give it as artifact_id to publish a new version of this artifact)\n"
         + (f"Expires: {published.expires_at}\n" if published.expires_at else "")
+        + (f"{CHANGED_AFTER_SENTENCE}\n" if published.changed_after else "")
     ).rstrip("\n")

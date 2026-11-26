@@ -297,7 +297,7 @@ reload cannot inspect, and are documented here only.
 | `telegram.enabled`, `.bot_token`, `.allowed_users` | the bot was built with that token, and the allow-list was copied into a set when it was built. Notification *delivery* does follow a reload, so after changing `allowed_users` the two can disagree until a restart. `dm_policy` and `stream_mode` are read per update and do follow a reload (see the table above) |
 | `mcp_endpoint.*` | fixed when the app was created |
 | `mcp_apps.*` | whether the gateway answers for the sandbox document, and whether the documents of its web UI refuse every frame, is settled once at startup. Until a restart, turning the feature on shows no view. Turning it off does take effect at once: new sessions are no longer told to host, and the web UI is told that the feature is off; the sandbox document itself stays answered until the restart, which harms nothing (it is static and holds nothing). See [MCP Apps](#mcp-apps) |
-| `artifacts.*` | whether the gateway answers for the sandbox document for previews, and whether the documents of its web UI refuse every frame, is settled once at startup, and so is the route of the Publish button (`artifacts.publish`). Until a restart, turning the Preview tab or the publish on or off changes nothing. See [Artifacts](#artifacts) |
+| `artifacts.*` | whether the gateway answers for the sandbox document for previews, and whether the documents of its web UI refuse every frame, is settled once at startup, and so are `artifacts.publish` and `artifacts.viewer_origin`: the route of the Publish button, the `artifacts` member of `GET /api/auth/me` and the tool `publish_artifact` follow the values at start. Until a restart, turning the Preview tab or the publish on or off changes nothing. See [Artifacts](#artifacts) |
 | `mcp_gateway_url` | the catalog reader is built at startup. See [MCP servers in external mode](#mcp-servers-in-external-mode) |
 | `slack.mode`, `channels.hosted.*` | the hosted channels, the email channel included, their stream endpoint, and their token verifier are built at startup. A reload reads the file that `gateway_jwks_file` names again, but not a changed path. Changing `mode` to `socket` reports a Slack reload error until a restart, because the hosted channel still holds the `slack` name. Changing it to `hosted` stops the Socket Mode connection at once, and the stream endpoint opens after a restart |
 | `sync.github.mode` | the GitHub sources (`github` and the repository watch, `github_repos`), and in hosted mode the stream endpoint and the consumers of the gateway's records, are chosen at startup. Until a restart the sources keep the mode they started with, and so does the `github_pr_activity` gate. The filters, `pr_watch`, `thread_items`, `inbox` and `sync.github_repos` do follow a reload: in hosted mode the reload publishes them to the gateway again. To go back to `poll`, set `enabled: false` (and `sync.github_repos.enabled: false`) and reload first (see [sources.md](sources.md#hosted-github-source)) |
@@ -2682,7 +2682,18 @@ to the MCP gateway do not.
 Each file is read again for its upload, and must still be the file that was
 described (the same size, times, inode and device). A file that changed
 fails the publish with an error that names it; the link also refuses other
-bytes or another size. Each refusal reason of the platform is a sentence in
+bytes or another size. So a version is exactly the bytes that were hashed. A
+file that changes after its bytes were read (for example, bytes appended
+during its upload) is a newer state: the version keeps the earlier one, the
+result says "The files changed while they were published. This version has
+the earlier state.", and the next publish sends the newer state.
+
+The model does not get the upload tools also when `codex.extra_config` sets
+`mcp_servers.nerve-cloud.disabled_tools`: Nerve merges the names of that
+list into its own entry, which comes after every other override. This keeps
+upload links out of the transcript in ordinary use. It is not a barrier
+against code on the machine of the agent, which can call the tools of the
+MCP gateway itself. Each refusal reason of the platform is a sentence in
 the result, for example "Agents with restricted internet access cannot
 publish artifacts." for an agent with restricted egress. Without a
 `nerve-cloud` server in the catalog, the result says that Nerve Cloud tools

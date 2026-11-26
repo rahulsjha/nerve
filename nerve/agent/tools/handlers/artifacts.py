@@ -55,6 +55,7 @@ async def publish_artifact_handler(ctx: ToolContext, args: dict) -> ToolResult:
             "viewer_url": published.viewer_url,
             "expires_at": published.expires_at,
             "title": published.title,
+            "changed_after": published.changed_after,
         },
     )
 

@@ -21,4 +21,6 @@ export interface PublishedArtifact {
   viewer_url: string;
   expires_at: string;
   title: string;
+  /** A file changed while it was published: this version has the earlier state. */
+  changed_after?: boolean;
 }

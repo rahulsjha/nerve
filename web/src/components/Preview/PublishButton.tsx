@@ -106,6 +106,9 @@ export function PublishButton({ path, disabled }: { path: string; disabled: bool
               Published {published.title} as version {published.version}. Only the members of this agent can
               see it. A member can share it with everyone in the tenant in the viewer.
             </p>
+            {published.changed_after && (
+              <p>The files changed while they were published. This version has the earlier state.</p>
+            )}
             <p className="font-mono text-xs text-text-secondary break-all">{published.viewer_url}</p>
           </div>
         ) : (
