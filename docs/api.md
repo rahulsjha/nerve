@@ -2238,9 +2238,10 @@ valid: a field that is not of its type, an `artifact_id` that is not the
 one of the version; the message then has no text of the answer); 503
 `platform_unavailable` and `platform_busy`; 422 for every
 other code: a refusal of the bundle (the codes of
-[`GET /api/preview/bundle`](#get-apipreviewbundlepathpath), and `changed`
-for a file that is not the described file when it is opened for the
-upload) or a refusal reason of the platform (for example
+[`GET /api/preview/bundle`](#get-apipreviewbundlepathpath), also its
+`not_found` for a path that does not exist, and `changed` for a file that
+is not the described file when it is opened for the upload) or a refusal
+reason of the platform (for example
 `restricted_egress` or `limit_tenant_storage`). No answer holds an upload
 link.
 

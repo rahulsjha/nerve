@@ -15,6 +15,7 @@ has the same values. Neither has an upload link or the ID of a person.
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec
 from nerve.agent.tools.schemas import PUBLISH_ARTIFACT_SCHEMA
@@ -48,10 +49,10 @@ async def publish_artifact_handler(ctx: ToolContext, args: dict) -> ToolResult:
         )
     except PublishError as e:
         logger.info("Artifact publish refused (%s)", e.code)
-        return ToolResult.text(
-            f"Not published: {e.message}", is_error=True,
-            structured={"error": {"code": e.code, "message": e.message}},
-        )
+        error: dict[str, Any] = {"code": e.code, "message": e.message}
+        if e.bundle:
+            error["bundle"] = True
+        return ToolResult.text(f"Not published: {e.message}", is_error=True, structured={"error": error})
     return ToolResult.text(
         result_text(published),
         structured={

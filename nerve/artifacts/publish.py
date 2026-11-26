@@ -186,12 +186,16 @@ SERVER_MISSING_SENTENCE = (
 
 class PublishError(Exception):
     """A publish that did not end. ``message`` is a sentence for the model and
-    for a person; it never holds an upload link."""
+    for a person; it never holds an upload link. ``bundle``: the bundle of
+    the path was refused, and ``code`` is a code of the bundle (the codes of
+    ``GET /api/preview/bundle``, and ``changed``), not one of the platform.
+    The two sets share ``not_found``."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, bundle: bool = False) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.bundle = bundle
 
 
 @dataclass(frozen=True)
@@ -526,6 +530,7 @@ def _changed(path: str) -> PublishError:
     return PublishError(
         BundleRefusal.CHANGED.value,
         f"The file {path!r} changed while it was published. Publish again when the files do not change.",
+        bundle=True,
     )
 
 
@@ -547,7 +552,7 @@ def _hash_files(bundle: Bundle) -> list[tuple[BundleFile, str]]:
         except BundleError as e:
             if e.code is BundleRefusal.CHANGED:
                 raise _changed(f.path) from None
-            raise PublishError(e.code.value, e.message) from None
+            raise PublishError(e.code.value, e.message, bundle=True) from None
         if count != f.size:
             raise _changed(f.path)
         hashed.append((f, digest.hexdigest()))
@@ -590,7 +595,7 @@ async def _put(http: httpx.AsyncClient, link: _Link, bundle: Bundle, f: BundleFi
     except BundleError as e:
         if e.code is BundleRefusal.CHANGED:
             raise _changed(f.path) from None
-        raise PublishError(e.code.value, e.message) from None
+        raise PublishError(e.code.value, e.message, bundle=True) from None
     token = _UPLOADING.set(True)
     try:
         content: bytes | AsyncIterator[bytes] = b"" if f.size == 0 else _chunks(handle, f.size, f.path)
@@ -728,7 +733,7 @@ async def publish_bundle(
     try:
         bundle = await asyncio.to_thread(describe_bundle, workspace, path, kit_dir=kit_dir)
     except BundleError as e:
-        raise PublishError(e.code.value, e.message) from None
+        raise PublishError(e.code.value, e.message, bundle=True) from None
     hashed = await asyncio.to_thread(_hash_files, bundle)
 
     begin: dict[str, Any] = {

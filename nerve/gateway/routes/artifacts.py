@@ -35,8 +35,10 @@ from nerve.identity import Actor
 
 router = APIRouter()
 
-# The HTTP status of a publish that did not end, by its code. Every other
-# code (a bundle that is not valid, a refusal of the platform) is 422.
+# The HTTP status of a publish that did not end, by its code. A refusal of
+# the bundle is always 422 (also its ``not_found``: a path that does not
+# exist); 404 ``not_found`` is the platform's word for an unknown artifact.
+# Every other code (a refusal of the platform) is 422.
 _STATUS = {
     INVALID_ARGUMENTS: 400,
     SERVER_MISSING: 409,
@@ -76,5 +78,6 @@ async def publish(body: PublishBody, actor: Actor = Depends(require_auth)):
         error = structured.get("error") or {}
         code = str(error.get("code") or PLATFORM_ERROR)
         message = str(error.get("message") or "The publish did not end.")
-        raise HTTPException(status_code=_STATUS.get(code, 422), detail={"code": code, "message": message})
+        status = 422 if error.get("bundle") is True else _STATUS.get(code, 422)
+        raise HTTPException(status_code=status, detail={"code": code, "message": message})
     return structured

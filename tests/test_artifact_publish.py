@@ -853,6 +853,18 @@ class TestTheRoute:
             "code": "restricted_egress", "message": REFUSAL_SENTENCES["restricted_egress"],
         }}
 
+    def test_a_path_that_does_not_exist_is_a_refusal_of_the_bundle_not_an_unknown_artifact(self, rig, monkeypatch):
+        rig.deck()
+        client = self._client(rig, monkeypatch)
+        r = client.post("/api/artifacts/publish", json={"path": "no-such-deck", "title": "T"})
+        assert (r.status_code, r.json()["detail"]["code"]) == (422, "not_found")
+        # The platform's not_found: no artifact artifact_id of this agent.
+        rig.platform.hooks["begin_artifact_version"] = lambda args: {"reason": "not_found", "message": "m"}
+        r = client.post("/api/artifacts/publish", json={
+            "path": "deck", "title": "T", "artifact_id": "7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+        })
+        assert (r.status_code, r.json()["detail"]["code"]) == (404, "not_found")
+
     def test_no_server_is_a_conflict(self, rig, monkeypatch):
         rig.deck()
         rig.servers = _catalog("docs")
