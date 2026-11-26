@@ -180,6 +180,24 @@ describe('the inline preview', () => {
     expect(figure.querySelector('[inert]')).toBeNull();
   });
 
+  it('is no deck when its frame comes back after another frame took the place, until the page says so', async () => {
+    await show();
+    act(() => lastHost().options.onContent({ type: 'ready', kind: 'deck', canPrint: true, slides: 6, slide: 1 }));
+    const figure = () => screen.getByRole('figure', { name: 'Preview of index.html' });
+    expect(figure()).toHaveClass('aspect-video');
+    for (let i = 1; i < MAX_LIVE_WIDGETS; i++) claimWidgetSlot(() => {});
+    act(() => { claimWidgetSlot(() => {}, true); });
+    // The place is gone: a placeholder of the height of a page, not a deck.
+    expect(figure()).not.toHaveClass('aspect-video');
+    await userEvent.click(screen.getByRole('button', { name: 'Load preview' }));
+    await settle();
+    // The new frame has its document; the proxy has not taken it yet.
+    expect(lastHost().shown).toHaveLength(1);
+    expect(figure()).not.toHaveClass('aspect-video');
+    expect(figure().querySelector('[inert]')).toBeNull();
+    expect(screen.queryByRole('button', { name: /in the Preview tab/ })).not.toBeInTheDocument();
+  });
+
   it('keeps a page that is not a deck usable in place', async () => {
     await show();
     act(() => lastHost().options.onContent({ type: 'ready', kind: 'table', canPrint: false }));
@@ -452,6 +470,35 @@ describe('the download of a table or Markdown page', () => {
     expect(screen.getByRole('status')).toHaveTextContent('The download failed');
     act(() => lastHost().options.onHandOver?.());
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('shows no line for a download that fails after the next document or after a newer download', async () => {
+    getBundle().mockImplementation(async () => table());
+    await show('/ws/reports/sales.csv');
+    const refusals: Array<(e: unknown) => void> = [];
+    getFile().mockImplementation((_path: string, file: string) => (file === 'data.csv'
+      ? new Promise<ArrayBuffer>((_resolve, reject) => { refusals.push(reject); })
+      : Promise.resolve(encoder.encode(PAGE).slice().buffer)));
+    const stale = () => new ApiError(409, JSON.stringify({ detail: { code: 'stale_description', message: 'The files changed.' } }));
+    act(() => lastHost().options.onContent({ type: 'ready', kind: 'table', canPrint: false }));
+
+    // A download, then the frame gets the next document, then the download fails.
+    act(() => lastHost().options.onContent({ type: 'download' }));
+    act(() => lastHost().options.onHandOver?.());
+    refusals[0](stale());
+    await settle();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+
+    // Two downloads; the first fails after the second started.
+    act(() => lastHost().options.onContent({ type: 'ready', kind: 'table', canPrint: false }));
+    act(() => lastHost().options.onContent({ type: 'download' }));
+    act(() => lastHost().options.onContent({ type: 'download' }));
+    refusals[1](stale());
+    await settle();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    refusals[2](stale());
+    await settle();
+    expect(screen.getByRole('status')).toHaveTextContent('The download failed');
   });
 
   it('saves nothing for a bundle of another kind, whatever the page says', async () => {

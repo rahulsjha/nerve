@@ -129,6 +129,33 @@ describe('the download of a kit page', () => {
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 
+  it('shows no line for a download that fails after the next document or after a newer download', async () => {
+    const { ApiError } = await import('../../api/hosted');
+    const say = await open(description('reports/cost.csv', 'csv', ['data.csv']));
+    const refusals: Array<(e: unknown) => void> = [];
+    getFile().mockImplementation((_path: string, file: string) => (file === 'data.csv'
+      ? new Promise<ArrayBuffer>((_resolve, reject) => { refusals.push(reject); })
+      : Promise.resolve(encoder.encode(PAGE).slice().buffer)));
+    const stale = () => new ApiError(409, JSON.stringify({ detail: { code: 'stale_description', message: 'The files changed.' } }));
+    say({ type: 'ready', kind: 'table', canPrint: false });
+
+    say({ type: 'download' });
+    act(() => hosts.at(-1)!.onHandOver?.());
+    refusals[0](stale());
+    await settle();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+
+    say({ type: 'ready', kind: 'table', canPrint: false });
+    say({ type: 'download' });
+    say({ type: 'download' });
+    refusals[1](stale());
+    await settle();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    refusals[2](stale());
+    await settle();
+    expect(screen.getByRole('status')).toHaveTextContent('The download failed');
+  });
+
   it('gets nothing for a deck', async () => {
     const say = await open(description('reports/index.html', 'folder', ['data.csv', 'source.md']));
     say({ type: 'ready', kind: 'deck', canPrint: true, slides: 2, slide: 1 });

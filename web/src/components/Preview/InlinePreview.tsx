@@ -195,6 +195,8 @@ function InlinePreviewFrame({ path }: { path: string }) {
   const [deck, setDeck] = useState(false);
   /** A download that failed: one line under the frame, and the page stays. */
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  /** Counts the downloads and the hand-overs: a failure shows only for the last download of the page in the frame. */
+  const downloads = useRef(0);
 
   const alive = useRef(true);
   const running = useRef(false);
@@ -241,6 +243,8 @@ function InlinePreviewFrame({ path }: { path: string }) {
             shown.current = next.fingerprint;
             builds.current += 1;
             displayed.current = { id: builds.current, bundle: next, ready: false };
+            // Not a deck until the new page says so (onHandOver resets it again at the hand-over).
+            setDeck(false);
             place.show({ html: built.html, id: builds.current });
           }
           setProblem(null);
@@ -301,9 +305,13 @@ function InlinePreviewFrame({ path }: { path: string }) {
     } else if (message.type === 'download') {
       // Only for the bundle of the document in the frame, after it said `ready` (`downloadSource`).
       if (!isShown || !current.ready) return;
+      const attempt = ++downloads.current;
       setDownloadError(null);
       downloadSource(path, current.bundle).catch((e: unknown) => {
-        if (alive.current) setDownloadError(`The download failed: ${problemText(e, '')}`);
+        // A newer download, or a new document in the frame, decides the line.
+        if (alive.current && downloads.current === attempt) {
+          setDownloadError(`The download failed: ${problemText(e, '')}`);
+        }
       });
     }
   }, [path]);
@@ -311,6 +319,7 @@ function InlinePreviewFrame({ path }: { path: string }) {
   // A page that is not a deck until it says so, and no failed download of the page before.
   const onHandOver = useCallback(() => {
     setDeck(false);
+    downloads.current += 1;
     setDownloadError(null);
   }, []);
 
@@ -329,6 +338,8 @@ function InlinePreviewFrame({ path }: { path: string }) {
 
   const name = path.split('/').pop() || path;
   const note = problem ?? frameError;
+  // What a page said of itself counts only while a document is shown.
+  const isDeck = deck && doc !== null;
 
   // One element for the whole life of the card: `useNear` watches it.
   return (
@@ -342,19 +353,19 @@ function InlinePreviewFrame({ path }: { path: string }) {
         <figure
           aria-label={`Preview of ${name}`}
           aria-busy={!doc || undefined}
-          className={`relative mt-1.5 mb-0 mx-0 w-full overflow-hidden rounded-lg border border-border-subtle bg-surface ${deck ? 'aspect-video' : ''}`}
-          style={deck ? undefined : { height: INLINE_HEIGHT }}
+          className={`relative mt-1.5 mb-0 mx-0 w-full overflow-hidden rounded-lg border border-border-subtle bg-surface ${isDeck ? 'aspect-video' : ''}`}
+          style={isDeck ? undefined : { height: INLINE_HEIGHT }}
         >
           {doc && (
             // A deck takes no input: no click, no focus, so it stays on its first slide.
-            <div className="absolute inset-0" inert={deck}>
+            <div className="absolute inset-0" inert={isDeck}>
               <SandboxFrame
                 key={frameKey} html={doc.html} id={doc.id} onContent={onContent} onFail={onFail}
                 onShown={onShown} onHandOver={onHandOver} hostRef={hostRef}
               />
             </div>
           )}
-          {doc && deck && (
+          {doc && isDeck && (
             <button
               type="button"
               aria-label={`Open ${name} in the Preview tab`}
