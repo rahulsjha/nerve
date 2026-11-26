@@ -27,10 +27,17 @@ an upload names the file and the HTTP status. The ``httpx`` logger names
 the address of each request it sends; :class:`_HideUploadRequests` drops
 those lines for the requests of an upload.
 
+The runtime sends file bytes only to the object store: every link of an
+answer must have an origin of ``artifacts.upload_origins`` before any byte
+goes to any link of that answer, and the client follows no redirect.
+
 Every file is read through :func:`~nerve.artifacts.bundle.open_bundle_file`:
-for the hash and again for the upload. A file that changed after the
-description fails the publish (the link also refuses another size or
-checksum).
+for the hash and again for the upload. A version is exactly the bytes that
+were hashed: the link signs their size and checksum. A file that is not the
+described file when it is opened for the upload fails the publish, and so
+do bytes that differ from the hashed ones when they are sent (the store
+refuses them). A change after the bytes were read is a newer state: the
+version keeps the earlier one, and the result says so (``changed_after``).
 """
 
 from __future__ import annotations
@@ -63,6 +70,8 @@ from nerve.artifacts.bundle import (
     describe_bundle,
     open_bundle_file,
 )
+
+from nerve.config import upload_origin
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +146,16 @@ INVALID_ARGUMENTS = "invalid_arguments"
 
 CHANGED_AFTER_SENTENCE = "The files changed while they were published. This version has the earlier state."
 
+UPLOAD_ORIGIN_REFUSED = "upload_origin_refused"
+UPLOAD_ORIGINS_MISSING = "upload_origins_missing"
+UPLOAD_ORIGIN_SENTENCE = (
+    "The platform returned an upload address outside the configured object store "
+    "(artifacts.upload_origins). Nothing was uploaded to it."
+)
+UPLOAD_ORIGINS_MISSING_SENTENCE = (
+    "Publishing is not configured on this agent: artifacts.upload_origins names no object store."
+)
+
 SERVER_MISSING_SENTENCE = (
     "Nerve Cloud tools are turned off for this agent, so it cannot publish artifacts. "
     "An admin can turn them on for the agent."
@@ -203,6 +222,8 @@ class PublishSettings:
 
     publish: bool
     viewer_origin: str
+    # ``artifacts.upload_origins`` as ``(scheme, host, port)``.
+    upload_origins: frozenset[tuple[str, str, int]] = frozenset()
 
 
 # The settings that the gateway pinned at its start (:func:`pin_publish_settings`).
@@ -214,7 +235,19 @@ def _settings_of(config: Any) -> PublishSettings:
 
     if not is_external_mode():
         return PublishSettings(publish=False, viewer_origin="")
-    return PublishSettings(publish=bool(config.artifacts.publish), viewer_origin=config.artifacts.viewer_origin or "")
+    return PublishSettings(
+        publish=bool(config.artifacts.publish),
+        viewer_origin=config.artifacts.viewer_origin or "",
+        upload_origins=allowed_upload_origins(config.artifacts.upload_origins),
+    )
+
+
+def allowed_upload_origins(origins: Any) -> frozenset[tuple[str, str, int]]:
+    """The entries of ``artifacts.upload_origins`` as ``(scheme, host, port)``."""
+    from nerve.config import upload_origin
+
+    parsed = (upload_origin(str(origin)) for origin in (origins or ()))
+    return frozenset(origin for origin in parsed if origin is not None)
 
 
 def pin_publish_settings(config: Any) -> PublishSettings:
@@ -495,7 +528,9 @@ class _Uploads:
     def __init__(
         self, server: ToolCaller, http: httpx.AsyncClient, bundle: Bundle, version_id: str,
         files: list[BundleFile], batch: int, clock: Callable[[], float],
+        origins: frozenset[tuple[str, str, int]],
     ) -> None:
+        self._origins = origins
         self._server = server
         self._http = http
         self._bundle = bundle
@@ -518,6 +553,10 @@ class _Uploads:
                 CALL_TIMEOUT_SECONDS,
             )
             links = _links(data, asked, asked_at)
+            # Every link of the answer, before any byte goes to any of them.
+            if any(upload_origin(link.url) not in self._origins for link in links.values()):
+                logger.warning("Artifact publish: an upload link is outside artifacts.upload_origins")
+                raise PublishError(UPLOAD_ORIGIN_REFUSED, UPLOAD_ORIGIN_SENTENCE)
             if f.path not in links:
                 raise _invalid_answer(TOOL_UPLOAD_LINKS)
             link = links.pop(f.path)
@@ -577,6 +616,7 @@ async def publish_bundle(
     title: Any,
     *,
     server: ToolCaller,
+    upload_origins: frozenset[tuple[str, str, int]],
     artifact_id: Any = None,
     on_behalf_of: str | None = None,
     http: httpx.AsyncClient | None = None,
@@ -588,6 +628,8 @@ async def publish_bundle(
     ``on_behalf_of`` is the person of the session, when it has one. Raises
     :class:`PublishError`."""
     path, title, artifact_id = _check_arguments(path, title, artifact_id)
+    if not upload_origins:
+        raise PublishError(UPLOAD_ORIGINS_MISSING, UPLOAD_ORIGINS_MISSING_SENTENCE)
     try:
         bundle = await asyncio.to_thread(describe_bundle, workspace, path, kit_dir=kit_dir)
     except BundleError as e:
@@ -610,7 +652,9 @@ async def publish_bundle(
     own_client = http is None
     client = upload_client() if http is None else http
     try:
-        await _Uploads(server, client, bundle, version_id, [f for f, _ in hashed], batch, clock).run()
+        await _Uploads(
+            server, client, bundle, version_id, [f for f, _ in hashed], batch, clock, upload_origins,
+        ).run()
     finally:
         if own_client:
             await client.aclose()
@@ -653,6 +697,7 @@ async def publish_artifact(
     title: Any,
     artifact_id: Any = None,
     cause_id: str | None = None,
+    upload_origins: frozenset[tuple[str, str, int]] = frozenset(),
     server_factory: ServerFactory | None = None,
     http: httpx.AsyncClient | None = None,
     kit_dir: Path | None = None,
@@ -662,13 +707,15 @@ async def publish_artifact(
     engine), publish, and close the client. ``cause_id`` is the person for
     whom the work runs (the cause of the session, or the person of the
     button). Raises :class:`PublishError`."""
+    if not upload_origins:
+        raise PublishError(UPLOAD_ORIGINS_MISSING, UPLOAD_ORIGINS_MISSING_SENTENCE)
     url = cloud_server_url(servers)
     if url is None:
         raise PublishError(SERVER_MISSING, SERVER_MISSING_SENTENCE)
     server = (server_factory or _gateway_server)(url)
     try:
         return await publish_bundle(
-            workspace, path, title, server=server, artifact_id=artifact_id,
+            workspace, path, title, server=server, upload_origins=upload_origins, artifact_id=artifact_id,
             on_behalf_of=on_behalf_of(cause_id), http=http, kit_dir=kit_dir,
         )
     finally:

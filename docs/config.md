@@ -297,7 +297,7 @@ reload cannot inspect, and are documented here only.
 | `telegram.enabled`, `.bot_token`, `.allowed_users` | the bot was built with that token, and the allow-list was copied into a set when it was built. Notification *delivery* does follow a reload, so after changing `allowed_users` the two can disagree until a restart. `dm_policy` and `stream_mode` are read per update and do follow a reload (see the table above) |
 | `mcp_endpoint.*` | fixed when the app was created |
 | `mcp_apps.*` | whether the gateway answers for the sandbox document, and whether the documents of its web UI refuse every frame, is settled once at startup. Until a restart, turning the feature on shows no view. Turning it off does take effect at once: new sessions are no longer told to host, and the web UI is told that the feature is off; the sandbox document itself stays answered until the restart, which harms nothing (it is static and holds nothing). See [MCP Apps](#mcp-apps) |
-| `artifacts.*` | whether the gateway answers for the sandbox document for previews, and whether the documents of its web UI refuse every frame, is settled once at startup, and so are `artifacts.publish` and `artifacts.viewer_origin`: the route of the Publish button, the `artifacts` member of `GET /api/auth/me` and the tool `publish_artifact` follow the values at start. Until a restart, turning the Preview tab or the publish on or off changes nothing. See [Artifacts](#artifacts) |
+| `artifacts.*` | whether the gateway answers for the sandbox document for previews, and whether the documents of its web UI refuse every frame, is settled once at startup, and so are `artifacts.publish`, `artifacts.viewer_origin` and `artifacts.upload_origins`: the route of the Publish button, the `artifacts` member of `GET /api/auth/me` and the tool `publish_artifact` follow the values at start. Until a restart, turning the Preview tab or the publish on or off changes nothing. See [Artifacts](#artifacts) |
 | `mcp_gateway_url` | the catalog reader is built at startup. See [MCP servers in external mode](#mcp-servers-in-external-mode) |
 | `slack.mode`, `channels.hosted.*` | the hosted channels, the email channel included, their stream endpoint, and their token verifier are built at startup. A reload reads the file that `gateway_jwks_file` names again, but not a changed path. Changing `mode` to `socket` reports a Slack reload error until a restart, because the hosted channel still holds the `slack` name. Changing it to `hosted` stops the Socket Mode connection at once, and the stream endpoint opens after a restart |
 | `sync.github.mode` | the GitHub sources (`github` and the repository watch, `github_repos`), and in hosted mode the stream endpoint and the consumers of the gateway's records, are chosen at startup. Until a restart the sources keep the mode they started with, and so does the `github_pr_activity` gate. The filters, `pr_watch`, `thread_items`, `inbox` and `sync.github_repos` do follow a reload: in hosted mode the reload publishes them to the gateway again. To go back to `poll`, set `enabled: false` (and `sync.github_repos.enabled: false`) and reload first (see [sources.md](sources.md#hosted-github-source)) |
@@ -2619,6 +2619,7 @@ artifacts:
 | `artifacts.preview` | bool | `false` | Show the Preview tab (`GET /api/auth/me` then has `preview`), and serve the preview routes and the sandbox document that a preview runs in (`/mcp-app-sandbox.html`, the document of MCP App views and widgets). A preview gets the policy that allows no origin. This key does not turn on MCP App views or widgets: they keep `mcp_apps.enabled`, and stay off in external mode. |
 | `artifacts.publish` | bool | `false` | External mode only. Give the agent the tool `publish_artifact` and the Preview tab the **Publish** button: both publish a bundle to the platform as an artifact, through the server `nerve-cloud` of the MCP gateway's catalog (see [Publishing artifacts](#publishing-artifacts)). In local mode the key does nothing. |
 | `artifacts.viewer_origin` | string | `""` | External mode only. The origin of the artifact viewer of the platform: `https://` or `http://`, a host and an optional port, nothing after it. The web chat shows a published artifact in a frame only when its viewer address has exactly this origin; else, and when the key is empty, as a link. A value that is not an origin is logged once and counts as empty. |
+| `artifacts.upload_origins` | list | `[]` | External mode only. The origins of the object store to which Nerve may send the bytes of a published file: `https://host[:port]` each, nothing after it (a list, or one text with commas). An `http://` entry is accepted only for a loopback host (`localhost`, a name below `.localhost`, a loopback IP address) of a local stack; any other `http://` entry, or an entry that is not an origin, stops the start. Required for publishing: while it is empty, `publish_artifact` and the Publish button refuse with a configuration error. |
 
 The key needs a restart (see
 [What still needs a restart](#what-still-needs-a-restart)). When the web UI
@@ -2634,7 +2635,11 @@ artifacts:
   preview: ${NERVE_ARTIFACTS_PREVIEW:-false}
   publish: ${NERVE_ARTIFACTS_PUBLISH:-false}
   viewer_origin: ${NERVE_ARTIFACTS_VIEWER_ORIGIN:-}
+  upload_origins: ${NERVE_ARTIFACTS_UPLOAD_ORIGINS:-}
 ```
+
+`NERVE_ARTIFACTS_UPLOAD_ORIGINS` is a list separated by commas, for example
+`https://store.example.test,https://store-2.example.test`.
 
 ### Publishing artifacts
 
@@ -2643,7 +2648,9 @@ see a published bundle in the viewer of the platform, and a member can share
 one version with everyone in the tenant there. With `artifacts.publish` on,
 the agent has the tool `publish_artifact(path, title, artifact_id?)`, and the
 Preview tab has a **Publish** button that runs the same code for the person
-who clicks (`POST /api/artifacts/publish`). A path has the bundle of the
+who clicks (`POST /api/artifacts/publish`). Publishing also needs
+`artifacts.upload_origins`, the origins of the object store of the platform.
+A path has the bundle of the
 [Preview](web-ui.md#preview) tab.
 
 Nerve sends the bundle through the server `nerve-cloud` of the MCP gateway's
@@ -2656,7 +2663,13 @@ catalog (see [MCP servers in external mode](#mcp-servers-in-external-mode)):
    or the person of the button. The platform checks its limits.
 3. `get_artifact_upload_links` for at most 100 files at a time (or the
    smaller batch that the platform says). An upload link is a short-lived
-   right to write one object. Nerve sends a `PUT` to each link with exactly
+   right to write one object. Every link of the answer must have an origin
+   of `artifacts.upload_origins` (the scheme, the host and the port, compared
+   exactly after Nerve puts the scheme and the host in lower case, drops a
+   dot at the end of the host, and fills in the default port; an address with
+   user information or that is not absolute is refused). One link outside
+   the list fails the publish, and Nerve sends nothing to any link of that
+   answer. Nerve sends a `PUT` to each link with exactly
    the headers of the link and the bytes of the file, with a fixed
    `Content-Length`, 4 at the same time. It follows no redirect. A
    connection must open in 10 seconds, and the upload of one file must end
@@ -2679,11 +2692,12 @@ file and the HTTP status. The uploads go out through the proxy environment
 variables of the Nerve service (`HTTPS_PROXY`), as the channels do; the calls
 to the MCP gateway do not.
 
-Each file is read again for its upload, and must still be the file that was
-described (the same size, times, inode and device). A file that changed
-fails the publish with an error that names it; the link also refuses other
-bytes or another size. So a version is exactly the bytes that were hashed. A
-file that changes after its bytes were read (for example, bytes appended
+A version is exactly the bytes that were hashed: the link signs their size
+and checksum. Each file is read again for its upload. A file that is not the
+described file when it is opened (another size, times, inode or device)
+fails the publish with an error that names it, and so do bytes that differ
+from the hashed ones when they are sent: the store refuses them. A file that
+changes after its bytes were read (for example, bytes appended
 during its upload) is a newer state: the version keeps the earlier one, the
 result says "The files changed while they were published. This version has
 the earlier state.", and the next publish sends the newer state.

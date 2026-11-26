@@ -2212,21 +2212,32 @@ Response: {
   "version": 1,
   "viewer_url": "https://artifacts.example.test/t/<tenant>/a/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
   "expires_at": "2026-12-25T10:00:00Z",
-  "title": "Q3 review"
+  "title": "Q3 review",
+  "changed_after": false
 }
 ```
+
+The version is exactly the bytes that the publish read and hashed.
+`changed_after` is `true` when a file of the bundle changed after the
+publish read it: the version has the earlier state, and the next publish
+sends the newer one.
 
 Errors are `{"detail": {"code": "<code>", "message": "<sentence>"}}`. The
 `message` is a sentence for a person. 400 `invalid_arguments`; 404
 `not_found` (no artifact `artifact_id` of this agent); 409 `server_missing`
-(the catalog of the MCP gateway has no `nerve-cloud` server for this agent);
-502 `upload_failed` (an upload did not end: the message names the file and
-the HTTP status) and `platform_error`; 503 `platform_unavailable`; 422 for
-every other code: a refusal of the bundle (the codes of
+(the catalog of the MCP gateway has no `nerve-cloud` server for this agent)
+and `upload_origins_missing` (`artifacts.upload_origins` is empty); 502
+`upload_failed` (an upload did not end: the message names the file and the
+HTTP status; also bytes that differ from the hashed ones when they are
+sent), `upload_origin_refused` (the platform returned an upload address
+outside `artifacts.upload_origins`; nothing was sent to any link of that
+answer) and `platform_error`; 503 `platform_unavailable`; 422 for every
+other code: a refusal of the bundle (the codes of
 [`GET /api/preview/bundle`](#get-apipreviewbundlepathpath), and `changed`
-for a file that changed while it was published) or a refusal reason of the
-platform (for example `restricted_egress` or `limit_tenant_storage`). No
-answer holds an upload link.
+for a file that is not the described file when it is opened for the
+upload) or a refusal reason of the platform (for example
+`restricted_egress` or `limit_tenant_storage`). No answer holds an upload
+link.
 
 ### Memory Files
 

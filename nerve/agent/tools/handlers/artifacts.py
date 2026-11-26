@@ -22,8 +22,10 @@ from nerve.artifacts.publish import (
     PUBLISH_TOOL,
     PublishError,
     publish_artifact,
+    publish_settings,
     result_text,
 )
+from nerve.config import get_config
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +34,8 @@ async def publish_artifact_handler(ctx: ToolContext, args: dict) -> ToolResult:
     """Publish ``args["path"]`` with ``args["title"]`` (and ``artifact_id``
     for a new version)."""
     servers = ctx.engine.current_mcp_servers() if ctx.engine is not None else []
+    # Pinned at the start of the gateway with the switch (publish_settings).
+    settings = publish_settings(ctx.config if ctx.config is not None else get_config())
     try:
         published = await publish_artifact(
             workspace=ctx.workspace or "",
@@ -40,6 +44,7 @@ async def publish_artifact_handler(ctx: ToolContext, args: dict) -> ToolResult:
             title=args.get("title"),
             artifact_id=args.get("artifact_id"),
             cause_id=ctx.cause_id,
+            upload_origins=settings.upload_origins,
         )
     except PublishError as e:
         logger.info("Artifact publish refused (%s)", e.code)

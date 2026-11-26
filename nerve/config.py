@@ -3751,6 +3751,75 @@ def _viewer_origin(value: Any) -> str:
     return ""
 
 
+def _is_loopback_host(host: str) -> bool:
+    """A name or an address of this machine only: ``localhost``, a name
+    below ``.localhost``, or a loopback IP address."""
+    import ipaddress
+
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def upload_origin(value: str) -> tuple[str, str, int] | None:
+    """The origin of an absolute ``http`` or ``https`` address as
+    ``(scheme, host, port)``, or None.
+
+    The rules, for an entry of ``artifacts.upload_origins`` and for an upload
+    link alike: the address is parsed with :func:`urllib.parse.urlsplit`; it
+    has no user information; the scheme and the host are in lower case; one
+    dot at the end of the host is dropped; the host is ASCII; the port is the
+    one of the address, else 443 for ``https`` and 80 for ``http``.
+    """
+    from urllib.parse import urlsplit
+
+    if not isinstance(value, str) or any(c.isspace() for c in value):
+        return None
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").rstrip(".") if parts.hostname and not parts.hostname.endswith("..") else ""
+    if scheme not in ("https", "http") or not host or "@" in parts.netloc or not host.isascii():
+        return None
+    return scheme, host.lower(), port if port is not None else (443 if scheme == "https" else 80)
+
+
+def _upload_origins(value: Any) -> tuple[str, ...]:
+    """``artifacts.upload_origins``: a list, or one text with the origins
+    separated by commas (the ``${VAR}`` form). Each entry is an origin and
+    nothing more. ``https`` only; ``http`` only for a loopback host (a local
+    stack). Any other entry stops the start with :class:`ConfigError`."""
+    if value is None or value == "":
+        return ()
+    items = value.split(",") if isinstance(value, str) else value
+    if not isinstance(items, (list, tuple)):
+        raise ConfigError("artifacts.upload_origins must be a list of origins")
+    origins: list[str] = []
+    for item in items:
+        text = str(item).strip().rstrip("/") if item is not None else ""
+        if not text:
+            continue
+        origin = upload_origin(text)
+        if origin is None or text.count("/") != 2 or "?" in text or "#" in text:
+            raise ConfigError(
+                f"artifacts.upload_origins: {text!r} is not an origin (https://host[:port], nothing after it)",
+            )
+        scheme, host, port = origin
+        if scheme == "http" and not _is_loopback_host(host):
+            raise ConfigError(
+                f"artifacts.upload_origins: {text!r} is http; only https is allowed, "
+                "except for a loopback host of a local stack",
+            )
+        origins.append(f"{scheme}://{f'[{host}]' if ':' in host else host}:{port}")
+    return tuple(dict.fromkeys(origins))
+
+
 @dataclass
 class ArtifactsConfig:
     """Artifacts: static bundles of workspace files that a person sees.
@@ -3768,11 +3837,17 @@ class ArtifactsConfig:
     (``nerve/artifacts/publish.py``). ``viewer_origin`` is the scheme and
     host of the viewer of the platform: the web chat shows a published
     artifact in a frame only when its address has exactly this origin.
+    ``upload_origins`` is the list of origins of the object
+    store: the runtime sends file bytes only to an upload link of one of
+    them, and publishes nothing while the list is empty.
     """
 
     preview: bool = False
     publish: bool = False
     viewer_origin: str = ""
+    # The origins of the object store to which the runtime may send file
+    # bytes, each as ``scheme://host:port`` (``upload_origin``).
+    upload_origins: tuple[str, ...] = ()
 
     @classmethod
     @_coerced
@@ -3781,6 +3856,7 @@ class ArtifactsConfig:
             preview=d.get("preview", False),
             publish=d.get("publish", False),
             viewer_origin=_viewer_origin(d.get("viewer_origin")),
+            upload_origins=_upload_origins(d.get("upload_origins")),
         )
 
 

@@ -59,6 +59,8 @@ from tests.artifact_platform_fake import (
 
 PERSON = "4f1e2d3c-1b2a-4c5d-8e9f-0a1b2c3d4e5f"
 SYSTEM = "9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d"
+# The object store of the fake platform, as artifacts.upload_origins has it.
+ORIGINS = publish_mod.allowed_upload_origins([STORE])
 UPLOAD_TOOLS = ("begin_artifact_version", "get_artifact_upload_links", "complete_artifact_version")
 # The refusal reasons of the tool contract (the Nerve Cloud MCP server).
 CONTRACT_REASONS = (
@@ -108,7 +110,8 @@ class Rig:
     async def publish(self, path: str = "deck", title: str = "Q3 review", **extra):
         return await publish_artifact(
             workspace=self.workspace, servers=self.servers, path=path, title=title,
-            server_factory=self.server, http=self.http, kit_dir=self.kit, **extra,
+            server_factory=self.server, http=self.http, kit_dir=self.kit,
+            **{"upload_origins": ORIGINS, **extra},
         )
 
     def deck(self) -> dict[str, bytes]:
@@ -141,8 +144,8 @@ class TestSettings:
         config = NerveConfig.from_dict({})
         assert (config.artifacts.publish, config.artifacts.viewer_origin) == (False, "")
 
-    def test_the_section_has_three_settings(self):
-        assert list(ArtifactsConfig.__dataclass_fields__) == ["preview", "publish", "viewer_origin"]
+    def test_the_section_has_four_settings(self):
+        assert list(ArtifactsConfig.__dataclass_fields__) == ["preview", "publish", "viewer_origin", "upload_origins"]
 
     @pytest.mark.parametrize("value,origin", [
         ("https://artifacts.example.test", "https://artifacts.example.test"),
@@ -177,7 +180,7 @@ class TestSettings:
         assert (config.artifacts.publish, config.artifacts.viewer_origin) == (True, VIEWER)
 
     def test_the_keys_are_known(self):
-        assert validate_config_keys({"artifacts": {"publish": True, "viewer_origin": VIEWER}}) == []
+        assert validate_config_keys({"artifacts": {"publish": True, "viewer_origin": VIEWER, "upload_origins": [STORE]}}) == []
 
 
 # --------------------------------------------------------------------------- #
@@ -465,7 +468,7 @@ class TestUploads:
 
         rig.store.hook = advance
         published = await publish_mod.publish_bundle(
-            rig.workspace, "site", "Site", server=rig.server(CLOUD_URL), http=rig.http,
+            rig.workspace, "site", "Site", server=rig.server(CLOUD_URL), http=rig.http, upload_origins=ORIGINS,
             kit_dir=rig.kit, clock=lambda: now[0],
         )
         asked = [a["paths"] for a in rig.platform.args("get_artifact_upload_links")]
@@ -693,6 +696,7 @@ class TestNoLinkInAnyOutput:
         ctx = ToolContext(
             session_id="s1", workspace=rig.workspace, cause=PERSON,
             engine=SimpleNamespace(current_mcp_servers=lambda: rig.servers),
+            config=NerveConfig.from_dict({"artifacts": {"publish": True, "upload_origins": [STORE]}}),
         )
 
         async def run(args: dict) -> None:
@@ -764,7 +768,10 @@ class TestTheRoute:
         from nerve.identity import Actor
 
         monkeypatch.setenv(AUTH_MODE_ENV, mode)
-        config = NerveConfig.from_dict({"workspace": str(rig.workspace), "artifacts": {"publish": publish}})
+        config = NerveConfig.from_dict({
+            "workspace": str(rig.workspace),
+            "artifacts": {"publish": publish, "upload_origins": [STORE]},
+        })
         monkeypatch.setattr(cfgmod, "_config", config, raising=False)
         engine = SimpleNamespace(
             config=config, registry=build_default_registry(), current_mcp_servers=lambda: rig.servers,
@@ -968,7 +975,9 @@ class TestPinnedAtStart:
     def test_on_at_start_stays_on(self, rig, monkeypatch, external):
         rig.deck()
         client = TestTheRoute()._client(rig, monkeypatch, publish=True)
-        publish_mod.pin_publish_settings(NerveConfig.from_dict({"artifacts": {"publish": True, "viewer_origin": VIEWER}}))
+        publish_mod.pin_publish_settings(NerveConfig.from_dict(
+            {"artifacts": {"publish": True, "viewer_origin": VIEWER, "upload_origins": [STORE]}},
+        ))
         later = self._reload(monkeypatch, publish=False)
         assert PUBLISH_TOOL not in config_excluded_tools(later)
         assert client.post("/api/artifacts/publish", json={"path": "deck", "title": "T"}).status_code == 200
@@ -1059,3 +1068,178 @@ class TestChangesDuringTheUpload:
         published = await rig.publish()
         assert published.changed_after is False
         assert publish_mod.CHANGED_AFTER_SENTENCE not in result_text(published)
+
+
+# --------------------------------------------------------------------------- #
+#  File bytes go to the object store only                                     #
+# --------------------------------------------------------------------------- #
+
+
+class TestUploadOriginSettings:
+    def test_empty_by_default(self):
+        assert NerveConfig.from_dict({}).artifacts.upload_origins == ()
+
+    @pytest.mark.parametrize("value,origins", [
+        (["https://store.example.test"], ("https://store.example.test:443",)),
+        ("https://Store.Example.TEST./, https://s3.example.test:8443",
+         ("https://store.example.test:443", "https://s3.example.test:8443")),
+        (["http://localhost:9000", "http://127.0.0.1:9000", "http://store.dev.localhost:9000", "http://[::1]:9000"],
+         ("http://localhost:9000", "http://127.0.0.1:9000", "http://store.dev.localhost:9000", "http://[::1]:9000")),
+        ("", ()),
+    ])
+    def test_origins_are_kept_in_one_form(self, value, origins):
+        assert NerveConfig.from_dict({"artifacts": {"upload_origins": value}}).artifacts.upload_origins == origins
+
+    @pytest.mark.parametrize("entry", [
+        "http://store.example.test",          # http for a host that is not loopback
+        "http://192.0.2.10:9000",
+        "https://store.example.test/bucket",   # not only an origin
+        "https://store.example.test?x=1",
+        "https://user@store.example.test",
+        "store.example.test",
+        "ftp://store.example.test",
+        "https://store.example.test:99999",
+    ])
+    def test_a_wrong_entry_stops_the_start(self, entry):
+        from nerve.config import ConfigError
+
+        with pytest.raises(ConfigError, match="artifacts.upload_origins"):
+            NerveConfig.from_dict({"artifacts": {"upload_origins": [entry]}})
+
+    def test_the_documented_environment_form(self, tmp_path, monkeypatch):
+        (tmp_path / "config.yaml").write_text(
+            f"workspace: {tmp_path / 'ws'}\n"
+            "artifacts:\n"
+            "  upload_origins: ${NERVE_ARTIFACTS_UPLOAD_ORIGINS:-}\n",
+            encoding="utf-8",
+        )
+        monkeypatch.delenv("NERVE_ARTIFACTS_UPLOAD_ORIGINS", raising=False)
+        assert load_config(tmp_path).artifacts.upload_origins == ()
+        monkeypatch.setenv("NERVE_ARTIFACTS_UPLOAD_ORIGINS", "https://store.example.test,https://s3.example.test")
+        assert load_config(tmp_path).artifacts.upload_origins == (
+            "https://store.example.test:443", "https://s3.example.test:443",
+        )
+
+    def test_pinned_with_the_switch(self, external):
+        config = NerveConfig.from_dict({"artifacts": {"publish": True, "upload_origins": [STORE]}})
+        publish_mod.pin_publish_settings(config)
+        later = NerveConfig.from_dict({"artifacts": {"publish": True, "upload_origins": ["https://other.example.test"]}})
+        assert publish_mod.publish_settings(later).upload_origins == {("https", "store.example.test", 443)}
+
+
+class TestUploadOrigins:
+    def _one_link_at(self, rig, address: str) -> None:
+        """The answer of the links has the last link at ``address`` (the
+        path and query of the real link are kept)."""
+
+        def links(args):
+            answer = rig.platform._get_artifact_upload_links(args)
+            last = answer["links"][-1]
+            last["url"] = last["url"].replace(STORE, address, 1)
+            return answer
+
+        rig.platform.hooks["get_artifact_upload_links"] = links
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("address", [
+        "https://other.example.test",                 # another host
+        "https://store.example.test:8443",            # the same host, another port
+        "http://store.example.test",                  # another scheme
+        "https://user@store.example.test",            # user information
+        "https://user:pw@store.example.test",
+        "https://store.example.test.other.test",      # starts with the allowed host
+        "https://evilstore.example.test",             # ends with the allowed host
+        "https://a.store.example.test",               # a name below it
+        "https://192.0.2.10",                         # an IP address
+        "https://127.0.0.1",
+        "https://store.example.test%2e",              # an encoded dot
+    ])
+    async def test_one_link_outside_the_list_sends_nothing(self, rig, address):
+        rig.deck()
+        self._one_link_at(rig, address)
+        with pytest.raises(PublishError) as raised:
+            await rig.publish()
+        assert raised.value.code == publish_mod.UPLOAD_ORIGIN_REFUSED
+        assert raised.value.message == publish_mod.UPLOAD_ORIGIN_SENTENCE
+        assert "example.test" not in raised.value.message
+        # Not one PUT, also not to the links of the batch that are in the list.
+        assert rig.store.requests == []
+        assert "complete_artifact_version" not in rig.platform.names()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("address", ["/bucket", "//store.example.test", "store.example.test"])
+    async def test_an_address_that_is_not_absolute_sends_nothing(self, rig, address):
+        rig.deck()
+
+        def links(args):
+            answer = rig.platform._get_artifact_upload_links(args)
+            answer["links"][-1]["url"] = address + "/t/x?X-Amz-Signature=abc"
+            return answer
+
+        rig.platform.hooks["get_artifact_upload_links"] = links
+        with pytest.raises(PublishError):
+            await rig.publish()
+        assert rig.store.requests == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("address", [
+        "https://STORE.Example.Test", "https://store.example.test.", "https://store.example.test:443",
+    ])
+    async def test_case_a_dot_at_the_end_and_the_default_port_are_the_same_origin(self, rig, address):
+        rig.deck()
+        self._one_link_at(rig, address)
+        published = await rig.publish()
+        assert published.version == 1
+
+    @pytest.mark.asyncio
+    async def test_a_later_batch_outside_the_list_sends_nothing_of_it(self, rig, monkeypatch):
+        monkeypatch.setattr(publish_mod, "UPLOAD_CONCURRENCY", 1)
+        rig.platform.batch = 2
+        rig.deck()
+        asks = []
+
+        def links(args):
+            asks.append(args["paths"])
+            answer = rig.platform._get_artifact_upload_links(args)
+            if len(asks) == 2:
+                answer["links"][0]["url"] = answer["links"][0]["url"].replace(STORE, "https://other.example.test")
+            return answer
+
+        rig.platform.hooks["get_artifact_upload_links"] = links
+        with pytest.raises(PublishError) as raised:
+            await rig.publish()
+        assert raised.value.code == publish_mod.UPLOAD_ORIGIN_REFUSED
+        # Only the files of the first batch were sent.
+        assert len(rig.store.requests) == len(asks[0])
+        assert all(r.url.host == "store.example.test" for r in rig.store.requests)
+
+    @pytest.mark.asyncio
+    async def test_an_empty_list_refuses_before_any_call(self, rig):
+        rig.deck()
+        with pytest.raises(PublishError) as raised:
+            await rig.publish(upload_origins=frozenset())
+        assert raised.value.code == publish_mod.UPLOAD_ORIGINS_MISSING
+        assert "artifacts.upload_origins" in raised.value.message
+        assert rig.platform.calls == [] and rig.store.requests == []
+
+    def test_the_route_with_an_empty_list_is_a_configuration_error(self, rig, monkeypatch):
+        import nerve.config as cfgmod
+
+        rig.deck()
+        client = TestTheRoute()._client(rig, monkeypatch)
+        cfgmod._config.artifacts.upload_origins = ()
+        r = client.post("/api/artifacts/publish", json={"path": "deck", "title": "T"})
+        assert (r.status_code, r.json()["detail"]["code"]) == (409, publish_mod.UPLOAD_ORIGINS_MISSING)
+        assert rig.platform.calls == []
+
+    @pytest.mark.asyncio
+    async def test_the_tool_with_an_empty_list_is_a_configuration_error(self, rig, external):
+        rig.deck()
+        ctx = ToolContext(
+            session_id="s1", workspace=rig.workspace,
+            engine=SimpleNamespace(current_mcp_servers=lambda: rig.servers),
+            config=NerveConfig.from_dict({"artifacts": {"publish": True}}),
+        )
+        result = await PUBLISH_ARTIFACT_SPEC.handler(ctx, {"path": "deck", "title": "T"})
+        assert result.is_error
+        assert result.text_content == f"Not published: {publish_mod.UPLOAD_ORIGINS_MISSING_SENTENCE}"

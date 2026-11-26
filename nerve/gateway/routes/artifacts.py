@@ -24,6 +24,8 @@ from nerve.artifacts.publish import (
     PUBLISH_TOOL,
     SERVER_MISSING,
     UPLOAD_FAILED,
+    UPLOAD_ORIGIN_REFUSED,
+    UPLOAD_ORIGINS_MISSING,
 )
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import build_route_tool_context, get_tool_registry
@@ -39,6 +41,8 @@ _STATUS = {
     PLATFORM_UNAVAILABLE: 503,
     PLATFORM_ERROR: 502,
     UPLOAD_FAILED: 502,
+    UPLOAD_ORIGIN_REFUSED: 502,
+    UPLOAD_ORIGINS_MISSING: 409,
     "not_found": 404,
 }
 
@@ -53,7 +57,9 @@ class PublishBody(BaseModel):
 async def publish(body: PublishBody, actor: Actor = Depends(require_auth)):
     """Publish the bundle of ``path`` with ``title`` (a new version of
     ``artifact_id`` when it is given). The answer: ``artifact_id``,
-    ``version``, ``viewer_url``, ``expires_at``, ``title``."""
+    ``version``, ``viewer_url``, ``expires_at``, ``title`` and
+    ``changed_after`` (a file changed after the publish read it: the
+    version has the bytes that were read)."""
     spec = get_tool_registry().get(PUBLISH_TOOL)
     if spec is None:  # pragma: no cover - the registry always has the tool
         raise HTTPException(status_code=404, detail={"code": "not_found", "message": "Publish is off."})
