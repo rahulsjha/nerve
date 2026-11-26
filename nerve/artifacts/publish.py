@@ -425,10 +425,16 @@ def _uuid(data: dict[str, Any], key: str, name: str) -> str:
     raise _invalid_answer(name)
 
 
+def _printable(value: str) -> bool:
+    """Only printable ASCII without a space (0x21 to 0x7E): no C0 or C1
+    control character, no DEL, nothing outside ASCII."""
+    return all(0x21 <= ord(c) <= 0x7E for c in value)
+
+
 def _timestamp(data: dict[str, Any], key: str, name: str) -> str:
     """A time of an answer: RFC 3339 with a time zone (``Z`` or an offset)."""
     value = data.get(key)
-    if isinstance(value, str) and len(value) <= 40 and value.isascii() and not any(c.isspace() for c in value):
+    if isinstance(value, str) and len(value) <= 40 and _printable(value):
         try:
             if datetime.fromisoformat(value.replace("Z", "+00:00")).tzinfo is not None:
                 return value
@@ -453,7 +459,8 @@ def _number(data: dict[str, Any], key: str, name: str) -> int:
 
 def _http_url(value: str, name: str) -> str:
     """An absolute ``http`` or ``https`` address with a host and no user
-    information, of at most 2048 ASCII characters."""
+    information, of at most 2048 printable ASCII characters (no space, no
+    control character)."""
     from urllib.parse import urlsplit
 
     try:
@@ -463,7 +470,7 @@ def _http_url(value: str, name: str) -> str:
         raise _invalid_answer(name) from None
     if (
         parts.scheme not in ("https", "http") or not parts.hostname or "@" in parts.netloc
-        or len(value) > 2048 or not value.isascii() or any(c.isspace() or ord(c) < 0x20 for c in value)
+        or len(value) > 2048 or not _printable(value)
     ):
         raise _invalid_answer(name)
     return value

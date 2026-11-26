@@ -1323,6 +1323,14 @@ class TestAnswerFields:
         {"viewer_url": "javascript:alert(1)"}, {"viewer_url": "/t/x/a/y"},
         {"viewer_url": "https://user@artifacts.example.test/t/x"}, {"viewer_url": "https://"},
         {"viewer_url": "https://artifacts.example.test/t/x\nmore"}, {"viewer_url": 5},
+        {"viewer_url": "https://artifacts.example.test/t/x\x7f"},       # DEL
+        {"viewer_url": "https://artifacts.example.test/t/x\x85"},       # C1
+        {"viewer_url": "https://artifacts.example.test/t/x\x9b31m"},    # C1 (CSI)
+        {"viewer_url": "https://artifacts.example.test/t/x\x1b[31m"},   # C0 (ESC)
+        {"viewer_url": "https://artifacts.example.test/t/x y"},          # space
+        {"viewer_url": "https://artifacts.example.test/t/\u00e4"},       # not ASCII
+        {"expires_at": "2026-12-25T10:00:00Z\x7f"},
+        {"expires_at": "2026-12-25T10:00:00\x85Z"},
     ])
     async def test_a_completion_field_that_is_not_valid_fails_the_publish(self, rig, changes):
         rig.deck()
