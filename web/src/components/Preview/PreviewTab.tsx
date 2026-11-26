@@ -46,7 +46,7 @@ const NO_FULL_SCREEN = 'Present needs full screen, and this browser did not allo
 const KEEPS_CHANGING = 'The files change while the preview is read. The tab tries again in a moment.';
 
 /** The sandbox frame of the preview. A new key starts a new frame. */
-function PreviewFrame({ html, id, onContent, onFail, onShown, hostRef }: {
+function PreviewFrame({ html, id, onContent, onFail, onShown, onHandOver, hostRef }: {
   html: string;
   /** The identity of the built document: a new one is handed over, also with the same text. */
   id: number;
@@ -54,18 +54,21 @@ function PreviewFrame({ html, id, onContent, onFail, onShown, hostRef }: {
   onFail: (reason: string) => void;
   /** Called with the document that the frame was just given. */
   onShown: (id: number) => void;
+  /** A document went to the frame: what the page before said counts no more. */
+  onHandOver: () => void;
   hostRef: React.MutableRefObject<PreviewHost | null>;
 }) {
   const place = useRef<HTMLDivElement>(null);
-  const handlers = useRef({ onContent, onFail });
+  const handlers = useRef({ onContent, onFail, onHandOver });
   useEffect(() => {
-    handlers.current = { onContent, onFail };
-  }, [onContent, onFail]);
+    handlers.current = { onContent, onFail, onHandOver };
+  }, [onContent, onFail, onHandOver]);
 
   useEffect(() => {
     const host = new PreviewHost({
       onContent: message => handlers.current.onContent(message),
       onFail: reason => handlers.current.onFail(reason),
+      onHandOver: () => handlers.current.onHandOver(),
     });
     if (place.current) host.start(place.current);
     hostRef.current = host;
@@ -274,6 +277,9 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
 
   const onFail = useCallback((reason: string) => setFrameError(reason), []);
 
+  // No deck controls of the page before: the new page says what it is.
+  const onHandOver = useCallback(() => setContent(null), []);
+
   const reload = () => {
     setFrameError(null);
     setDownloadError(null);
@@ -421,7 +427,8 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
               className="absolute inset-0 bg-bg-sunken"
             >
               <PreviewFrame
-                key={frameKey} html={doc.html} id={doc.id} onContent={onContent} onFail={onFail} onShown={onShown} hostRef={hostRef}
+                key={frameKey} html={doc.html} id={doc.id} onContent={onContent} onFail={onFail}
+                onShown={onShown} onHandOver={onHandOver} hostRef={hostRef}
               />
             </div>
           </>
