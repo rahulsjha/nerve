@@ -106,11 +106,13 @@ the answer also has `"preview": { "max_bytes": 10485760 }`: the most bytes
 that the files of one preview may have together. Without the switch the
 member is absent, and the web UI shows no preview.
 
-In external mode the answer also has
+In external mode with `artifacts.publish` or `artifacts.viewer_origin`
+set, the answer also has
 `"artifacts": { "publish": true, "viewer_origin": "https://artifacts.example.test" }`:
 whether the Preview tab has the **Publish** button (`artifacts.publish`), and
 the origin of the artifact viewer (`artifacts.viewer_origin`, `null` when it
-is not set). In local mode the member is absent. See
+is not set). In local mode, and in external mode with neither setting, the
+member is absent. See
 [Published artifacts](web-ui.md#published-artifacts).
 
 ### Accounts

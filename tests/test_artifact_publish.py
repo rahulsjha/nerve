@@ -685,6 +685,9 @@ class TestNoLinkInAnyOutput:
     @pytest.mark.asyncio
     async def test_a_publish_and_two_failures(self, rig, caplog, external):
         caplog.set_level(logging.DEBUG)
+        # Another test may have set the level of these loggers (the CLI does).
+        caplog.set_level(logging.DEBUG, logger="httpx")
+        caplog.set_level(logging.DEBUG, logger="httpcore")
         rig.deck()
         outputs: list[str] = []
         ctx = ToolContext(
@@ -818,7 +821,8 @@ class TestTheRoute:
 
 
 class TestTheViewerOfTheWebUi:
-    """``GET /api/auth/me`` says the switch and the origin, in external mode only."""
+    """``GET /api/auth/me`` says the switch and the origin, in external mode
+    with one of them set only."""
 
     def _me(self, monkeypatch, mode: str, artifacts: dict) -> dict:
         import nerve.config as cfgmod
@@ -848,5 +852,8 @@ class TestTheViewerOfTheWebUi:
     def test_in_external_mode(self, monkeypatch):
         body = self._me(monkeypatch, "external", {"publish": True, "viewer_origin": VIEWER})
         assert body["artifacts"] == {"publish": True, "viewer_origin": VIEWER}
-        body = self._me(monkeypatch, "external", {})
-        assert body["artifacts"] == {"publish": False, "viewer_origin": None}
+        body = self._me(monkeypatch, "external", {"viewer_origin": VIEWER})
+        assert body["artifacts"] == {"publish": False, "viewer_origin": VIEWER}
+
+    def test_absent_in_external_mode_without_the_settings(self, monkeypatch):
+        assert "artifacts" not in self._me(monkeypatch, "external", {})

@@ -345,7 +345,7 @@ class ViewerResponse(BaseModel):
     account: AccountOut | None
     # Only while the gateway serves previews; absent otherwise.
     preview: ViewerPreview | None = None
-    # Only in external mode; absent otherwise.
+    # Only in external mode with artifacts.publish or artifacts.viewer_origin.
     artifacts: ViewerArtifacts | None = None
 
 
@@ -357,7 +357,8 @@ async def who_am_i(actor: Actor = Depends(require_auth)):
     ``account`` is ``None`` for a credential without an account, such as the
     system principal's. ``preview`` is there only while the gateway serves
     the Preview tab (``nerve/gateway/routes/preview.py``). ``artifacts`` is
-    there only in external mode (``nerve/gateway/routes/artifacts.py``).
+    there only in external mode with ``artifacts.publish`` or
+    ``artifacts.viewer_origin`` set (``nerve/gateway/routes/artifacts.py``).
     """
     db = get_deps().db
     ref = await db.get_actor_ref(actor.actor_id)
@@ -378,8 +379,9 @@ async def who_am_i(actor: Actor = Depends(require_auth)):
         from nerve.artifacts.publish import publish_active
 
         config = get_config()
-        body["artifacts"] = ViewerArtifacts(
-            publish=publish_active(config), viewer_origin=config.artifacts.viewer_origin or None,
-        ).model_dump()
+        publish, origin = publish_active(config), config.artifacts.viewer_origin or None
+        # As it is without the settings: no ``artifacts`` member.
+        if publish or origin:
+            body["artifacts"] = ViewerArtifacts(publish=publish, viewer_origin=origin).model_dump()
     # As it is, so that the answer has no ``preview`` member while it is off.
     return JSONResponse(body)
