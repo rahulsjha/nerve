@@ -267,8 +267,10 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
     if (message.type === 'download') {
       void download();
     } else if (message.type === 'ready') {
+      // Only the page of the document in the frame says what it is.
       const shown = displayed.current;
-      if (shown && shownId.current === shown.id) shown.ready = true;
+      if (!shown || shownId.current !== shown.id) return;
+      shown.ready = true;
       setContent({ kind: message.kind, slides: message.slides ?? null, slide: message.slide ?? null });
       // A new document of the same deck: back to the slide the person was on.
       const wanted = lastSlide.current;
