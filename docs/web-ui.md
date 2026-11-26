@@ -222,7 +222,8 @@ and that has a preview, the chat shows the preview itself, in the sandbox
 frame of the tab. An image shows as an image, as before. A page (an HTML
 file, a folder, the table of a CSV file, the page of a Markdown file) is 360
 pixels high and works in place; the download button of a table or Markdown
-page saves the file, as in the tab. A page that says it is a deck shows its
+page saves the file, as in the tab (a failed download is one line under the
+frame). A page that says it is a deck shows its
 first slide at 16 by 9 and takes no input: a click opens the Preview tab,
 which has the slide controls and Present. The frame is made
 when the card comes near the screen, and made again when a file event names
@@ -230,7 +231,8 @@ a file of the bundle; it does not poll. It takes one of the six frame places
 of the chat that widgets also use (see [Widgets](widgets.md)): when frames
 near the screen hold all six, the card shows **Load preview**. When the
 bundle cannot be shown (for example, a file outside the workspace, or a file
-that is gone), one line under the card says why, with **Try again**.
+that is gone), one line under the card says why, with **Try again**. That
+card holds no frame place, and it builds again only on **Try again**.
 
 **The header.** The path, "Updated … ago" (the newest change of a file of
 the bundle), **Reload the preview**, **Show the source** (`</>`, the text of
@@ -288,7 +290,10 @@ each resource element and attribute, each kind of `<link>`, CSS `url()` and
 `@import`, `<base>` and `<meta http-equiv=refresh>`. Each stylesheet,
 script, image, font, and each address in CSS (`url()`, `@import`, the
 strings of `image-set()`) that names a file of the bundle goes into the
-document as a `data:` address. Another address (another host, a path from
+document as a `data:` address, with the fragment of the address
+(`icons.svg#mark`) when it has only letters, digits, `-`, `_`, `.` and `:`.
+An address of an element of the page itself (`url(#clip)`, a gradient, clip
+path, mask or filter) stays as it is. Another address (another host, a path from
 the root of a host, a file that is not in the bundle) is removed where the
 builder knows the construct. In every case it is never asked for: for any
 other construct, the policy of the frame allows no request. `<base>`, `<meta http-equiv>`, and links that load
@@ -334,7 +339,9 @@ decides, never the kind that the page states: the tab does nothing for a
 bundle of another kind or for a page that sent no `ready`. It counts only
 the bundle that the document in the frame was built from, and only a
 `ready` that came after the frame got that document: a newer description
-does not count for the page that is still shown. The frame cannot start a download itself. From the tab: `{type: "hello"}`, `{type: "slide", to: "next" | "prev" |
+does not count for the page that is still shown. A download that fails is
+one line under the header ("The download failed: ..."); the page stays.
+The frame cannot start a download itself. From the tab: `{type: "hello"}`, `{type: "slide", to: "next" | "prev" |
 "first" | "last" | <number>}` and `{type: "present", on}`. The tab takes a
 message only from its own frame, checks each value, and uses none as markup
 or as an address. A page that sends no `ready` is a plain page.

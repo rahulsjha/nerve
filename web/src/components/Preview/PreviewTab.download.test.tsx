@@ -105,6 +105,27 @@ describe('the download of a kit page', () => {
     expect(downloads).toEqual([{ name, type }]);
   });
 
+  it('keeps the page when the download fails, and says so in one line', async () => {
+    const { ApiError } = await import('../../api/hosted');
+    const say = await open(description('reports/cost.csv', 'csv', ['data.csv']));
+    const shown = shows.length;
+    getFile().mockImplementation(async (_path: string, file: string) => {
+      if (file === 'data.csv') {
+        throw new ApiError(409, JSON.stringify({ detail: { code: 'stale_description', message: 'The files changed.' } }));
+      }
+      return encoder.encode(PAGE).slice().buffer;
+    });
+    say({ type: 'ready', kind: 'table', canPrint: false });
+    say({ type: 'download' });
+    await settle();
+    expect(downloads).toEqual([]);
+    expect(screen.getByRole('status')).toHaveTextContent('The download failed: The files changed.');
+    // The page stays: no error in its place, and no new document.
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Show the source' })).toBeEnabled();
+    expect(shows.length).toBe(shown);
+  });
+
   it('gets nothing for a deck', async () => {
     const say = await open(description('reports/index.html', 'folder', ['data.csv', 'source.md']));
     say({ type: 'ready', kind: 'deck', canPrint: true, slides: 2, slide: 1 });

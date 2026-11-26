@@ -25,7 +25,8 @@ import { isStale, MAX_RESTARTS, problemText } from './problems';
  * - Every other page (an HTML page, a folder, the table page of a CSV file,
  *   the page of a Markdown file) is INLINE_HEIGHT high and works in place.
  *   The download button of a table or Markdown page saves its source file,
- *   as in the tab (`downloadSource`).
+ *   as in the tab (`downloadSource`); a failed download is one line under
+ *   the frame, and the page stays.
  * - The frame takes one of the places of the widgets
  *   (`Chat/widgets/budget.ts`), so the chat runs at most MAX_LIVE_WIDGETS
  *   frames in all. The preview is built when the card comes near the screen,
@@ -59,6 +60,8 @@ interface FrameState {
 class FramePlace {
   private slot: WidgetSlot | null = null;
   private near = false;
+  /** The last build failed: no place until the person asks again (Try again). */
+  private failed = false;
   private state: FrameState = { live: false, waiting: false, doc: null };
   private readonly listeners = new Set<() => void>();
 
@@ -73,14 +76,19 @@ class FramePlace {
     return this.slot !== null;
   }
 
-  /** The card came near the screen or left it. `asked`: the person clicked, so a place is always found. */
+  /**
+   * The card came near the screen or left it. `asked`: the person clicked
+   * (Load preview, Try again), so a place is always found. A card whose
+   * build failed takes a place only when asked.
+   */
   sync(near: boolean, asked = false): void {
     this.near = near;
     if (this.slot) {
       this.slot.seen(near);
       return;
     }
-    if (!near && !asked) return;
+    if (asked) this.failed = false;
+    if ((!near && !asked) || this.failed) return;
     const slot = claimWidgetSlot(this.evicted, asked);
     if (!slot) {
       this.set({ live: false, waiting: true, doc: null });
@@ -95,10 +103,11 @@ class FramePlace {
     if (this.slot) this.set({ ...this.state, doc });
   }
 
-  /** Nothing to show (the preview failed): the place is free for another frame. */
-  drop(): void {
+  /** The preview failed: the place is free for another frame, and the card takes none until asked. */
+  fail(): void {
     this.slot?.release();
     this.slot = null;
+    this.failed = true;
     this.set({ live: false, waiting: false, doc: null });
   }
 
@@ -181,6 +190,8 @@ function InlinePreviewFrame({ path }: { path: string }) {
   const [frameError, setFrameError] = useState<string | null>(null);
   const [frameKey, setFrameKey] = useState(0);
   const [deck, setDeck] = useState(false);
+  /** A download that failed: one line under the frame, and the page stays. */
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   const alive = useRef(true);
   const running = useRef(false);
@@ -232,14 +243,15 @@ function InlinePreviewFrame({ path }: { path: string }) {
           }
           setProblem(null);
         } catch (e) {
-          if (!alive.current) return;
+          // Another frame took the place while this one read: the card shows that, not this error.
+          if (!alive.current || !place.holds) return;
           if (isStale(e) && restarts < MAX_RESTARTS) {
             restarts += 1;
             again.current = 'build';
           } else {
             shown.current = null;
             displayed.current = null;
-            place.drop();
+            place.fail();
             // The inline preview builds again only on Try again.
             setProblem(isStale(e) ? CHANGING : problemText(e, ''));
           }
@@ -287,19 +299,21 @@ function InlinePreviewFrame({ path }: { path: string }) {
     } else if (message.type === 'download') {
       // Only for the bundle of the document in the frame, after it said `ready` (`downloadSource`).
       if (!isShown || !current.ready) return;
+      setDownloadError(null);
       downloadSource(path, current.bundle).catch((e: unknown) => {
-        if (alive.current) setProblem(problemText(e, ''));
+        if (alive.current) setDownloadError(`The download failed: ${problemText(e, '')}`);
       });
     }
   }, [path]);
 
   const onFail = useCallback((reason: string) => {
-    place.drop();
+    place.fail();
     setFrameError(reason);
   }, [place]);
 
   const tryAgain = () => {
     setProblem(null);
+    setDownloadError(null);
     setFrameError(null);
     setFrameKey(k => k + 1);
     place.sync(true, true);
@@ -358,6 +372,9 @@ function InlinePreviewFrame({ path }: { path: string }) {
             </div>
           )}
         </figure>
+      )}
+      {note === null && downloadError !== null && (
+        <p role="status" className="mt-1 mb-0 text-xs text-error">{downloadError}</p>
       )}
     </div>
   );

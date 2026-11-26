@@ -49,6 +49,7 @@ import json
 import os
 import re
 import stat
+import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 from enum import StrEnum
@@ -415,23 +416,30 @@ def _folder_bundle(workspace_real: Path, request: str, parts: tuple[str, ...], k
 class _Recent:
     """The last ``size`` values by key, for work that a poll would do again
     for a file that did not change. The key holds the size and the
-    modification time of the file."""
+    modification time of the file.
+
+    The preview routes describe bundles in worker threads, so a get and a
+    put can run at the same time; one lock makes each of them whole (a put
+    cannot remove the key of a get between its read and its move)."""
 
     def __init__(self, size: int) -> None:
         self._size = size
         self._values: OrderedDict[tuple, object] = OrderedDict()
+        self._lock = threading.Lock()
 
     def get(self, key: tuple) -> object | None:
-        value = self._values.get(key)
-        if value is not None:
-            self._values.move_to_end(key)
-        return value
+        with self._lock:
+            value = self._values.get(key)
+            if value is not None:
+                self._values.move_to_end(key)
+            return value
 
     def put(self, key: tuple, value: object) -> None:
-        self._values[key] = value
-        self._values.move_to_end(key)
-        while len(self._values) > self._size:
-            self._values.popitem(last=False)
+        with self._lock:
+            self._values[key] = value
+            self._values.move_to_end(key)
+            while len(self._values) > self._size:
+                self._values.popitem(last=False)
 
 
 # The kit names of an entry file, and the size of the generated page of a
